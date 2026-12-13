@@ -91,15 +91,11 @@ public nonisolated enum VideoFile {
         ])
         videoOutput.videoComposition = AVVideoComposition(configuration: configuration)
         videoOutput.alwaysCopiesSampleData = false
-        reader.add(videoOutput)
         let audioOutput = audioTracks.isEmpty ? nil : AVAssetReaderAudioMixOutput(audioTracks: audioTracks, audioSettings: [
             AVFormatIDKey: kAudioFormatLinearPCM,
             AVSampleRateKey: 44_100,
             AVNumberOfChannelsKey: 2
         ])
-        if let audioOutput {
-            reader.add(audioOutput)
-        }
 
         let output = URL.temporaryDirectory.appending(path: UUID().uuidString).appendingPathExtension("mp4")
         let writer = try AVAssetWriter(outputURL: output, fileType: .mp4)
@@ -121,55 +117,34 @@ public nonisolated enum VideoFile {
             ]
         ])
         videoInput.expectsMediaDataInRealTime = false
-        writer.add(videoInput)
         let audioInput = audioOutput == nil ? nil : AVAssetWriterInput(mediaType: .audio, outputSettings: [
             AVFormatIDKey: kAudioFormatMPEG4AAC,
             AVSampleRateKey: 44_100,
             AVNumberOfChannelsKey: 2,
             AVEncoderBitRateKey: Int(audioBitrate)
         ])
-        if let audioInput {
-            writer.add(audioInput)
-        }
 
         do {
-            guard reader.startReading(), writer.startWriting() else { throw writer.error ?? reader.error ?? VideoError.loadFailed }
-            writer.startSession(atSourceTime: .zero)
-            var isVideoDone = false
-            var isAudioDone = audioInput == nil
-            var reported = 0.0
-            while !(isVideoDone && isAudioDone) {
-                try Task.checkCancellation()
-                if writer.status == .failed { throw writer.error ?? VideoError.loadFailed }
-                var didAppend = false
-                if !isVideoDone, videoInput.isReadyForMoreMediaData {
-                    if let sample = videoOutput.copyNextSampleBuffer() {
-                        guard videoInput.append(sample) else { throw writer.error ?? VideoError.loadFailed }
-                        didAppend = true
-                        let fraction = min(max(sample.presentationTimeStamp.seconds / seconds, 0), 1)
-                        let progress = progressRange.lowerBound + fraction * (progressRange.upperBound - progressRange.lowerBound)
-                        if progress - reported >= 0.02 {
-                            reported = progress
-                            await onProgress(progress)
-                        }
-                    } else {
-                        videoInput.markAsFinished()
-                        isVideoDone = true
-                    }
-                }
-                if !isAudioDone, let audioInput, let audioOutput, audioInput.isReadyForMoreMediaData {
-                    if let sample = audioOutput.copyNextSampleBuffer() {
-                        guard audioInput.append(sample) else { throw writer.error ?? VideoError.loadFailed }
-                        didAppend = true
-                    } else {
-                        audioInput.markAsFinished()
-                        isAudioDone = true
-                    }
-                }
-                if !didAppend {
-                    try await Task.sleep(for: .milliseconds(2))
-                }
+            let videoSamples = reader.outputProvider(for: videoOutput)
+            let videoReceiver = writer.inputReceiver(for: videoInput)
+            var audioSamples: AVAssetReaderOutput.Provider<CMReadySampleBuffer<CMSampleBuffer.DynamicContent>>?
+            var audioReceiver: AVAssetWriterInput.SampleBufferReceiver?
+            if let audioOutput, let audioInput {
+                audioSamples = reader.outputProvider(for: audioOutput)
+                audioReceiver = writer.inputReceiver(for: audioInput)
             }
+            try reader.start()
+            try writer.start()
+            writer.startSession(atSourceTime: .zero)
+            async let video: Void = copyVideo(
+                from: videoSamples,
+                to: videoReceiver,
+                seconds: seconds,
+                progressRange: progressRange,
+                onProgress: onProgress
+            )
+            async let audio: Void = copyAudio(from: audioSamples, to: audioReceiver)
+            _ = try await (video, audio)
             guard reader.status == .completed else { throw reader.error ?? VideoError.loadFailed }
             await writer.finishWriting()
             guard writer.status == .completed else { throw writer.error ?? VideoError.loadFailed }
@@ -180,6 +155,46 @@ public nonisolated enum VideoFile {
             try? FileManager.default.removeItem(at: output)
             throw error
         }
+    }
+
+    private static func copyVideo(
+        from samples: AVAssetReaderOutput.Provider<CMReadySampleBuffer<CMSampleBuffer.DynamicContent>>,
+        to receiver: AVAssetWriterInput.SampleBufferReceiver,
+        seconds: Double,
+        progressRange: ClosedRange<Double>,
+        onProgress: @MainActor @Sendable (Double) -> Void
+    ) async throws {
+        var reported = 0.0
+        try await copySamples(from: samples, to: receiver) { time in
+            let fraction = min(max(time.seconds / seconds, 0), 1)
+            let progress = progressRange.lowerBound + fraction * (progressRange.upperBound - progressRange.lowerBound)
+            if progress - reported >= 0.02 {
+                reported = progress
+                await onProgress(progress)
+            }
+        }
+    }
+
+    private static func copyAudio(
+        from samples: AVAssetReaderOutput.Provider<CMReadySampleBuffer<CMSampleBuffer.DynamicContent>>?,
+        to receiver: AVAssetWriterInput.SampleBufferReceiver?
+    ) async throws {
+        guard let samples, let receiver else { return }
+        try await copySamples(from: samples, to: receiver) { _ in }
+    }
+
+    private static func copySamples(
+        from samples: AVAssetReaderOutput.Provider<CMReadySampleBuffer<CMSampleBuffer.DynamicContent>>,
+        to receiver: AVAssetWriterInput.SampleBufferReceiver,
+        onSample: (CMTime) async -> Void
+    ) async throws {
+        while let sample = try await samples.next() {
+            try Task.checkCancellation()
+            let time = sample.presentationTimeStamp
+            try await receiver.append(sample)
+            await onSample(time)
+        }
+        receiver.finish()
     }
 
     private static func outputSize(of renderSize: CGSize, bitrate: Double, frameRate: Double, maxLongSide: CGFloat) -> CGSize {
