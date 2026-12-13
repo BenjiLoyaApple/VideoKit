@@ -3,7 +3,7 @@ import Foundation
 
 @MainActor
 public enum VideoCache {
-    nonisolated private static let sizeLimit = 150_000_000
+    public static var sizeLimit = 150_000_000
     private static var inFlight: [URL: Task<URL?, Never>] = [:]
 
     public static func file(for url: URL) async -> URL? {
@@ -14,7 +14,7 @@ public enum VideoCache {
             return destination
         }
         let task = inFlight[url] ?? {
-            let created = Task { await download(url, to: destination) }
+            let created = Task { [sizeLimit] in await download(url, to: destination, sizeLimit: sizeLimit) }
             inFlight[url] = created
             return created
         }()
@@ -37,7 +37,7 @@ public enum VideoCache {
 
     // MARK: - Download
     @concurrent
-    nonisolated private static func download(_ url: URL, to destination: URL) async -> URL? {
+    nonisolated private static func download(_ url: URL, to destination: URL, sizeLimit: Int) async -> URL? {
         do {
             let (temporaryURL, response) = try await URLSession.shared.download(from: url)
             guard let status = (response as? HTTPURLResponse)?.statusCode, 200..<300 ~= status else {
@@ -46,7 +46,7 @@ public enum VideoCache {
             }
             try? FileManager.default.removeItem(at: destination)
             try FileManager.default.moveItem(at: temporaryURL, to: destination)
-            trimCache(keeping: destination)
+            trimCache(keeping: destination, sizeLimit: sizeLimit)
             #if DEBUG
             print("[VideoCache] Video downloaded to the cache.")
             #endif
@@ -71,7 +71,7 @@ public enum VideoCache {
         return directory.appending(path: name).appendingPathExtension(url.pathExtension.isEmpty ? "mp4" : url.pathExtension)
     }
 
-    nonisolated private static func trimCache(keeping kept: URL) {
+    nonisolated private static func trimCache(keeping kept: URL, sizeLimit: Int) {
         let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)) ?? []
         let newestFirst = files

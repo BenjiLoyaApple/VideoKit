@@ -5,15 +5,26 @@ public struct AutoplayVideo: View {
     private let url: URL
     private let isPlaying: Bool
     private let loops: Bool
+    private let isMuted: Bool
+    private let contentMode: SwiftUI.ContentMode
     private let onFinish: () -> Void
 
     @Environment(\.scenePhase) private var scenePhase
     @State private var isAutoplayEnabled = AutoplayVideo.isAutoplayEnabled
 
-    public init(url: URL, isPlaying: Bool = true, loops: Bool = false, onFinish: @escaping () -> Void = {}) {
+    public init(
+        url: URL,
+        isPlaying: Bool = true,
+        loops: Bool = false,
+        isMuted: Bool = true,
+        contentMode: SwiftUI.ContentMode = .fill,
+        onFinish: @escaping () -> Void = {}
+    ) {
         self.url = url
         self.isPlaying = isPlaying
         self.loops = loops
+        self.isMuted = isMuted
+        self.contentMode = contentMode
         self.onFinish = onFinish
     }
 
@@ -24,6 +35,8 @@ public struct AutoplayVideo: View {
                     url: url,
                     isPlaying: isPlaying && scenePhase == .active,
                     loops: loops,
+                    isMuted: isMuted,
+                    contentMode: contentMode,
                     onFinish: onFinish
                 )
             }
@@ -52,6 +65,8 @@ private struct PlayerRepresentable: UIViewRepresentable {
     let url: URL
     let isPlaying: Bool
     let loops: Bool
+    let isMuted: Bool
+    let contentMode: SwiftUI.ContentMode
     let onFinish: () -> Void
 
     func makeUIView(context: Context) -> PlayerView {
@@ -59,7 +74,7 @@ private struct PlayerRepresentable: UIViewRepresentable {
     }
 
     func updateUIView(_ view: PlayerView, context: Context) {
-        view.update(url: url, isPlaying: isPlaying, loops: loops, onFinish: onFinish)
+        view.update(url: url, isPlaying: isPlaying, loops: loops, isMuted: isMuted, contentMode: contentMode, onFinish: onFinish)
     }
 
     static func dismantleUIView(_ view: PlayerView, coordinator: ()) {
@@ -71,6 +86,8 @@ private struct PlayerRepresentable: NSViewRepresentable {
     let url: URL
     let isPlaying: Bool
     let loops: Bool
+    let isMuted: Bool
+    let contentMode: SwiftUI.ContentMode
     let onFinish: () -> Void
 
     func makeNSView(context: Context) -> PlayerView {
@@ -78,7 +95,7 @@ private struct PlayerRepresentable: NSViewRepresentable {
     }
 
     func updateNSView(_ view: PlayerView, context: Context) {
-        view.update(url: url, isPlaying: isPlaying, loops: loops, onFinish: onFinish)
+        view.update(url: url, isPlaying: isPlaying, loops: loops, isMuted: isMuted, contentMode: contentMode, onFinish: onFinish)
     }
 
     static func dismantleNSView(_ view: PlayerView, coordinator: ()) {
@@ -104,9 +121,7 @@ private final class PlayerView: PlatformView {
 
     init() {
         super.init(frame: .zero)
-        player.isMuted = true
         player.preventsDisplaySleepDuringVideoPlayback = false
-        playerLayer.videoGravity = .resizeAspectFill
         #if os(iOS)
         isUserInteractionEnabled = false
         layer.addSublayer(playerLayer)
@@ -121,8 +136,10 @@ private final class PlayerView: PlatformView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func update(url: URL, isPlaying: Bool, loops: Bool, onFinish: @escaping () -> Void) {
+    func update(url: URL, isPlaying: Bool, loops: Bool, isMuted: Bool, contentMode: SwiftUI.ContentMode, onFinish: @escaping () -> Void) {
         self.onFinish = onFinish
+        player.isMuted = isMuted
+        playerLayer.videoGravity = contentMode == .fill ? .resizeAspectFill : .resizeAspect
         if url != self.url || loops != self.loops {
             self.url = url
             self.loops = loops

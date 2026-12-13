@@ -1,72 +1,63 @@
 # VideoKit
 
-Short, silent videos for SwiftUI apps — the kind that play muted on a promo card, a banner or a hero carousel. VideoKit covers the whole path of such a video: from the moment an admin picks it on their phone to the moment it plays on a customer's screen. iOS 26 and macOS 26, no dependencies.
+Videos in SwiftUI made simple, on iOS and macOS. Play a video from any URL in one line — VideoKit downloads it once, keeps it on disk and plays it inline. When people add their own videos, it compresses them for upload and takes a cover picture.
+
+Use it for any short clips in your app: product and promo videos, feeds and stories, onboarding, animated backgrounds, banners, video attachments. iOS 26 and macOS 26, no dependencies, works with any backend.
+
+## Quick start
+
+```swift
+import VideoKit
+
+struct ClipView: View {
+    let videoURL: URL
+    @State private var file: URL?
+
+    var body: some View {
+        ZStack {
+            Color.black
+            if let file {
+                AutoplayVideo(url: file, loops: true)
+            }
+        }
+        .task {
+            file = await VideoCache.file(for: videoURL)
+        }
+    }
+}
+```
+
+That's all. The video downloads once, plays muted in a loop and fills the frame. Next time — on this screen or after a relaunch — it starts at once from disk.
 
 ## Why you need it
 
-Showing a video on a card looks simple, but every step has a trap:
+Showing a video inside a screen looks simple, but every step has a trap:
 
-- **Picked videos are huge.** A 15-second clip from an iPhone camera is 30–60 MB in 4K. Uploaded as is, it costs storage, and every customer downloads all of it.
-- **The video loads slower than the screen.** Until the file arrives, the card is empty or black.
-- **Without a cache, the same video downloads again** on every launch and every time the card appears.
-- **`VideoPlayer` is the wrong tool for a background video.** It shows controls, plays sound, keeps the screen awake and doesn't tell you when the video ends — so a carousel can't move on to the next slide.
+- **Videos load slower than the screen.** Streaming a video each time it appears costs traffic and shows a black frame first.
+- **Without a cache, the same video downloads again** on every launch and every time the view appears.
+- **`VideoPlayer` is made for watching, not for decorating a screen.** It shows controls, doesn't fill the frame, keeps the screen awake and doesn't tell you when the video ends.
+- **Videos people pick are huge.** A 15-second iPhone clip in 4K is 30–60 MB. Uploaded as is, it costs storage, and everyone who watches it downloads all of it.
 
 VideoKit solves each of these:
 
 | Problem | What VideoKit does |
 | --- | --- |
-| Huge files | `VideoFile.compress` re-encodes to HEVC up to 1080p, drops the sound and checks a size limit |
-| Empty card while loading | `VideoFile.poster` takes the first frame, so you show it as a picture until the video is ready |
-| Repeated downloads | `VideoCache` downloads each video once and keeps it on disk |
-| Video arrives late | `VideoCache.prefetch` starts downloading before the screen appears |
-| Background playback | `AutoplayVideo` plays muted, fills its frame, lets touches through, pauses on demand, resumes when the app comes back, respects the system autoplay setting and tells you when it ends |
+| Slow first frame, repeated downloads | `VideoCache` downloads each video once, keeps it on disk and can prefetch it ahead of time |
+| Inline playback | `AutoplayVideo` plays by itself, fills or fits its frame, loops if you want, lets touches through and tells you when it ends |
+| Empty view while loading | `VideoFile.poster` takes a frame to show as a picture until the video is ready |
+| Huge uploads | `VideoFile.compress` re-encodes to HEVC up to 1080p and checks a size limit |
 
 ## What's inside
 
 | Type | Use it to |
 | --- | --- |
+| `AutoplayVideo` | play a video inline: muted or with sound, fill or fit, once or in a loop |
+| `VideoCache` | get a local file for a video URL, downloading it once; prefetch videos ahead of time |
+| `VideoFile` | compress a video for upload, take a poster frame, handle files from the file importer |
 | `PhotosPickerItem.isVideo`, `loadVideo()` | tell a picked video from a photo and get it as a file |
-| `VideoFile.compress(_:maxFileSize:includesAudio:onProgress:)` | make a picked video small enough to upload, with progress |
-| `VideoFile.poster(of:at:)` | take a frame as a picture for the poster |
-| `VideoFile.temporaryCopy(of:)`, `isVideo(_:)` | handle files from the file importer |
-| `VideoCache.file(for:)` | get a local file for a video URL, downloading it once |
-| `VideoCache.prefetch(_:)` | start downloading videos ahead of time |
-| `AutoplayVideo` | play a video in the background of a view, once or in a loop |
-| `AutoplayVideo.isAutoplayEnabled` | whether the person allows videos to play on their own |
 | `VideoError` | what went wrong: the video couldn't be loaded, or it's too large |
 
-## How it works
-
-A video goes through two sides of your app.
-
-**Admin side — adding a video:**
-
-1. The admin picks a video in `PhotosPicker`. `loadVideo()` copies it to a temporary file.
-2. `VideoFile.compress` makes it small: HEVC up to 1920×1080, no sound, under your size limit.
-3. `VideoFile.poster` takes its first frame.
-4. You upload both files — the video and the poster — to your backend (Firebase Storage, a `CKAsset`, your own server).
-
-**Customer side — showing it:**
-
-1. While the app starts, `VideoCache.prefetch` begins downloading the videos the first screen will show.
-2. The card shows the poster at once, as a normal picture.
-3. `VideoCache.file(for:)` returns the downloaded file — instantly if prefetch has already finished.
-4. `AutoplayVideo` plays it on top of the poster. When it ends, you move to the next slide.
-
-On the next launch the videos are already on disk, so nothing is downloaded again.
-
-## Firebase, CloudKit or your own server
-
-VideoKit doesn't depend on any backend. It works with video URLs, and both kinds work the same way in your code:
-
-| Backend | What the app gets | What VideoKit does |
-| --- | --- | --- |
-| Firebase Storage, a CDN, your own server | a web URL (`https://…`) | `VideoCache` downloads it once and keeps the file on disk |
-| CloudKit | a `CKAsset` already downloaded to the device (a file URL) | `VideoCache` returns the file as it is — nothing to download |
-
-So the code that shows a video stays the same whichever backend you use: `VideoCache.file(for:)` → `AutoplayVideo`. Picking, compressing and taking a poster don't touch the backend at all — only the upload step (step 3) differs.
-
-**With CloudKit**, keep the asset files between launches with [`CloudKitAssetCache` from ImageKit](https://github.com/BenjiLoyaApple/ImageKit#1-keep-asset-files-between-launches) (`fileExtension: "mp4"`). The asset's own `fileURL` is temporary and changes on every fetch.
+You can use any part on its own: only the player, only the cache, or only compression.
 
 ## Installation
 
@@ -80,13 +71,141 @@ https://github.com/BenjiLoyaApple/VideoKit
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/BenjiLoyaApple/VideoKit", from: "0.2.0")
+    .package(url: "https://github.com/BenjiLoyaApple/VideoKit", from: "0.3.0")
 ]
 ```
 
 Then `import VideoKit` in the files that use it.
 
-## 1. Let the admin pick a video
+## Playing videos
+
+### `AutoplayVideo`
+
+```swift
+AutoplayVideo(
+    url: file,
+    isPlaying: true,
+    loops: false,
+    isMuted: true,
+    contentMode: .fill
+) {
+    // the video reached its end
+}
+```
+
+| Parameter | Default | What it does |
+| --- | --- | --- |
+| `url` | — | a local file, usually from `VideoCache.file(for:)` |
+| `isPlaying` | `true` | `false` pauses the video |
+| `loops` | `false` | `true` plays it again and again without a gap |
+| `isMuted` | `true` | `false` plays the sound |
+| `contentMode` | `.fill` | `.fill` covers the frame and crops the edges; `.fit` shows the whole video with bars |
+| `onFinish` | nothing | called when the video ends; never called when `loops` is `true` |
+
+What it does on its own, so you don't have to:
+
+- lets touches through, so taps reach your buttons and gestures underneath;
+- doesn't keep the screen awake;
+- stops when the view leaves the screen;
+- pauses when the app goes to the background and resumes when it comes back;
+- switches to another video in place when you pass a new `url`;
+- follows the iOS setting **Accessibility → Motion → Auto-Play Video Previews**: while it's off, the view shows nothing (so whatever is underneath stays visible) and `onFinish` isn't called. `AutoplayVideo.isAutoplayEnabled` tells you the current value. On macOS there's no such setting and videos always play.
+
+`AutoplayVideo` has no controls. For a video people watch with play, seek and full screen buttons, use Apple's `VideoPlayer` — and still give it the file from `VideoCache`, so it plays from disk:
+
+```swift
+VideoPlayer(player: AVPlayer(url: file))
+```
+
+### Examples
+
+**Animated background**
+
+```swift
+AutoplayVideo(url: file, loops: true)
+    .ignoresSafeArea()
+```
+
+**A clip with sound, shown whole**
+
+```swift
+AutoplayVideo(url: file, isMuted: false, contentMode: .fit)
+```
+
+**A poster while the video loads**
+
+```swift
+ZStack {
+    AsyncImage(url: posterURL) { image in
+        image
+            .resizable()
+            .scaledToFill()
+    } placeholder: {
+        Color.secondary
+    }
+    if let file {
+        AutoplayVideo(url: file, loops: true)
+    }
+}
+.task {
+    file = await VideoCache.file(for: videoURL)
+}
+```
+
+**A carousel** that plays only the visible slide and moves on when its video ends:
+
+```swift
+AutoplayVideo(url: file, isPlaying: isCurrentSlide) {
+    showNextSlide()
+}
+```
+
+To decide how long a slide stays, read the video's duration. When autoplay is off, the video doesn't play, so use your usual slide time:
+
+```swift
+let seconds = AutoplayVideo.isAutoplayEnabled
+    ? try await AVURLAsset(url: file).load(.duration).seconds
+    : slideInterval
+```
+
+## Caching and prefetching
+
+### `VideoCache.file(for:)`
+
+Returns a local file for any video URL:
+
+- **A web URL** (Firebase Storage, a CDN, your server) is downloaded once into the app's Caches folder. The next call — and the next launch — returns that file immediately.
+- **A file URL** (a CloudKit asset, a video in the app bundle) is already on the device, so it's returned as it is.
+- If several views ask for the same video at the same time, it's downloaded once and all of them get the file.
+- Only a successful response is kept. If the server answers with an error (404 for a deleted file, 403 for an expired link), nothing is saved and it returns `nil`. The next call tries again.
+- The file keeps the extension from the URL (`.mp4`, `.mov`, `.m4v`), so the player recognizes its format.
+
+### `VideoCache.prefetch(_:)`
+
+Starts downloading before the screen appears, so the video is ready when it's needed. Call it as soon as you know which videos are coming — for example right after loading a feed, or during the splash screen:
+
+```swift
+let items = try await loadFeed()
+VideoCache.prefetch(items.compactMap(\.videoURL))
+```
+
+It returns immediately and downloads in the background, one video after another, so it doesn't compete with the rest of your app for bandwidth. A later `file(for:)` gets the finished file, or joins the download that's already running.
+
+### Size
+
+The cache keeps up to 150 MB. When it's full, the videos watched longest ago are deleted first. Change the limit once at launch if your app needs more or less:
+
+```swift
+VideoCache.sizeLimit = 500_000_000
+```
+
+The system may also clear the Caches folder when the device runs low on space; the video is then simply downloaded again.
+
+## Adding videos people pick
+
+When people add their own videos — an admin uploading a promo, a user posting a clip — make them small before uploading.
+
+### 1. Pick
 
 `PhotosPicker` can return photos and videos together. `isVideo` tells which one was picked, and `loadVideo()` gives you the video as a temporary file you own:
 
@@ -117,13 +236,15 @@ PhotosPicker(selection: $item, matching: .any(of: [.images, .videos])) {
 }
 ```
 
-## 2. Compress it and take a poster
+### 2. Compress and take a poster
 
 ```swift
 func prepare(_ source: URL) async {
     defer { try? FileManager.default.removeItem(at: source) }
     do {
-        let video = try await VideoFile.compress(source, maxFileSize: 15_000_000)
+        let video = try await VideoFile.compress(source, maxFileSize: 15_000_000) { value in
+            progress = value
+        }
         let poster = try await VideoFile.poster(of: video)
         self.video = video
         self.poster = UIImage(cgImage: poster)
@@ -133,46 +254,39 @@ func prepare(_ source: URL) async {
 }
 ```
 
-What `compress` does:
-
-- Makes two versions at the same time: HEVC at up to 1920×1080, and the original stream copied without re-encoding (when the format allows it). It keeps the smaller one and deletes the other.
-- Drops the sound — background videos play muted, so sound is only extra size. Pass `includesAudio: true` to keep it.
-- Keeps the video's orientation, so portrait clips stay portrait.
-- Throws `VideoError.tooLarge` when even the smaller version is over `maxFileSize`. Its message states the limit in readable form: "The video is larger than 15 MB."
-
-Both results are temporary files. Show the poster in your form right away, so the admin sees what they picked.
-
-**Show progress.** A long video takes a few seconds to compress. `onProgress` runs on the main actor with a value from 0 to 1, and ends with 1:
-
-```swift
-let video = try await VideoFile.compress(source, maxFileSize: 15_000_000) { value in
-    self.progress = value
-}
-```
-
 ```swift
 ProgressView(value: progress)
 ```
 
-**Pick another frame for the poster.** If the video starts with a fade from black, its first frame is black. Take a later one:
+`compress(_:maxFileSize:includesAudio:onProgress:)`:
+
+- Makes two versions at the same time: HEVC at up to 1920×1080, and the original stream copied without re-encoding (when the format allows it). It keeps the smaller one and deletes the other.
+- Keeps the sound. For videos that always play muted, pass `includesAudio: false` — the file gets smaller.
+- Keeps the video's orientation, so portrait clips stay portrait.
+- Reports progress from 0 to 1 on the main actor, ending with 1.
+- Throws `VideoError.tooLarge` when even the smaller version is over `maxFileSize`. Its message states the limit in readable form: "The video is larger than 15 MB."
+
+`poster(of:at:)` takes the first frame by default. If the video starts with a fade from black, take a later one:
 
 ```swift
 let poster = try await VideoFile.poster(of: video, at: CMTime(seconds: 0.5, preferredTimescale: 600))
 ```
 
-## 3. Save it
+Both results are temporary files: show the poster right away, upload both, then remove them.
 
-Upload the video and the poster with your backend, then remove the temporary files.
+### 3. Upload
 
-**Firebase Storage:**
+VideoKit doesn't depend on any backend. Upload the two files with yours.
+
+**Firebase Storage**
 
 ```swift
-let ref = storage.reference(withPath: "promos/\(id).mp4")
+let ref = storage.reference(withPath: "videos/\(id).mp4")
 _ = try await ref.putFileAsync(from: video)
 let videoURL = try await ref.downloadURL()
 ```
 
-**CloudKit:**
+**CloudKit**
 
 ```swift
 record["video"] = CKAsset(fileURL: video)
@@ -180,93 +294,7 @@ record["poster"] = CKAsset(fileURL: posterFile)
 try await database.save(record)
 ```
 
-Keep the poster as an ordinary image field. Customers see it first, before the video loads.
-
-## 4. Show it
-
-Put the poster underneath and the video on top. Until the video file is ready, the customer sees the poster:
-
-```swift
-struct PromoCard: View {
-    let promo: Promo
-    @State private var file: URL?
-
-    var body: some View {
-        ZStack {
-            AsyncImage(url: promo.posterURL) { image in
-                image
-                    .resizable()
-                    .scaledToFill()
-            } placeholder: {
-                Color.secondary
-            }
-            if let file {
-                AutoplayVideo(url: file)
-            }
-        }
-        .task {
-            file = await VideoCache.file(for: promo.videoURL)
-        }
-    }
-}
-```
-
-`AutoplayVideo`:
-
-- plays muted and fills its frame, cropping the edges like `scaledToFill()`;
-- lets touches through, so taps reach your buttons and gestures underneath;
-- doesn't keep the screen awake;
-- stops when the view leaves the screen;
-- pauses when the app goes to the background and resumes when it comes back.
-
-**Play in a loop** — for a single card or a banner that should keep moving:
-
-```swift
-AutoplayVideo(url: file, loops: true)
-```
-
-A looping video never ends, so `onFinish` isn't called.
-
-**The system autoplay setting.** On iOS, people can turn off Settings → Accessibility → Motion → Auto-Play Video Previews. `AutoplayVideo` follows it on its own: while it's off, the view shows nothing, so the poster underneath stays, and `onFinish` isn't called. If the setting changes while the screen is open, the view follows at once. On macOS there is no such setting, and videos always play.
-
-**In a carousel**, play only the visible slide and move on when its video ends:
-
-```swift
-AutoplayVideo(url: file, isPlaying: isCurrentSlide && !isPaused) {
-    showNextSlide()
-}
-```
-
-To decide how long a slide should stay, read the video's duration from the file. When autoplay is off, the video doesn't play, so use your usual slide time:
-
-```swift
-let seconds = AutoplayVideo.isAutoplayEnabled
-    ? try await AVURLAsset(url: file).load(.duration).seconds
-    : slideInterval
-```
-
-If you pass another URL to the same `AutoplayVideo`, it switches to that video in place.
-
-## 5. Make it appear at once: cache and prefetch
-
-`VideoCache.file(for:)` returns a local file for any video URL:
-
-- **A web URL** (Firebase Storage, a CDN) is downloaded once into the app's Caches folder. The next call — and the next launch — returns that file immediately.
-- **A file URL** (a CloudKit asset, a video in the app bundle) is already on the device, so it's returned as it is.
-- If two cards ask for the same video at the same time, it's downloaded once and both get the file.
-- Only a successful response is kept. If the server answers with an error (404 for a deleted file, 403 for an expired link), nothing is saved and `file(for:)` returns `nil` — keep showing the poster. The next call tries again.
-- The file keeps the extension from the URL (`.mp4`, `.mov`, `.m4v`), so the player recognizes its format.
-
-The cache keeps up to 150 MB. When it's full, the videos watched longest ago are deleted first. The system may also clear the Caches folder when the device runs low on space; the video is then simply downloaded again.
-
-**Prefetch** so the video is ready by the time the screen appears. Call it as soon as you know which videos the first screen will show — for example, right after loading the data during the splash screen:
-
-```swift
-let promos = try await loadPromotions()
-VideoCache.prefetch(promos.compactMap(\.videoURL))
-```
-
-`prefetch` returns immediately and downloads in the background, one video after another, so it doesn't compete with the rest of your startup for bandwidth. When the card later calls `VideoCache.file(for:)`, it gets the finished file, or joins the download that's already running.
+With CloudKit, keep the asset files between launches with [`CloudKitAssetCache` from ImageKit](https://github.com/BenjiLoyaApple/ImageKit#1-keep-asset-files-between-launches) (`fileExtension: "mp4"`): an asset's own `fileURL` is temporary and changes on every fetch. Then pass that file to `AutoplayVideo` — `VideoCache` returns file URLs as they are.
 
 ## Localization
 

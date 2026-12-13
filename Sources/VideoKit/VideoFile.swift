@@ -6,7 +6,7 @@ public nonisolated enum VideoFile {
     public static func compress(
         _ source: URL,
         maxFileSize: Int,
-        includesAudio: Bool = false,
+        includesAudio: Bool = true,
         onProgress: @escaping @MainActor @Sendable (Double) -> Void = { _ in }
     ) async throws -> URL {
         let outputs = try await withThrowingTaskGroup(of: URL?.self) { group in
