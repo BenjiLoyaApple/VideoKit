@@ -71,6 +71,31 @@ struct CompressionTests {
     }
 
     @Test
+    func videoOverTheLimitIsReencodedToFit() async throws {
+        // Given
+        let source = try await TestVideo.make(width: 1280, height: 720, frames: 60, noise: true)
+        defer { try? FileManager.default.removeItem(at: source) }
+        let sourceSize = try #require(try source.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+        let limit = 400_000
+        let recorder = ProgressRecorder()
+
+        // When
+        let video = try await VideoFile.compress(source, maxFileSize: limit) { value in
+            recorder.values.append(value)
+        }
+        defer { try? FileManager.default.removeItem(at: video) }
+
+        // Then
+        let size = try #require(try video.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+        #expect(sourceSize > limit)
+        #expect(size <= limit)
+        #expect(try await AVURLAsset(url: video).load(.duration).seconds > 1.9)
+        let values = await recorder.values
+        #expect(values.last == 1)
+        #expect(values.count > 2)
+    }
+
+    @Test
     func videoOverTheLimitThrowsTooLarge() async throws {
         // Given
         let source = try await TestVideo.make(width: 640, height: 360)
@@ -104,7 +129,7 @@ private final class ProgressRecorder {
 }
 
 private enum TestVideo {
-    static func make(width: Int, height: Int, frames: Int = 30) async throws -> URL {
+    static func make(width: Int, height: Int, frames: Int = 30, noise: Bool = false) async throws -> URL {
         let url = URL.temporaryDirectory.appending(path: "\(UUID().uuidString).mov")
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
@@ -129,7 +154,11 @@ private enum TestVideo {
             CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer)
             let pixels = try #require(buffer)
             CVPixelBufferLockBaseAddress(pixels, [])
-            memset(CVPixelBufferGetBaseAddress(pixels), Int32(frame * 8 % 256), CVPixelBufferGetDataSize(pixels))
+            if noise {
+                arc4random_buf(CVPixelBufferGetBaseAddress(pixels), CVPixelBufferGetDataSize(pixels))
+            } else {
+                memset(CVPixelBufferGetBaseAddress(pixels), Int32(frame * 8 % 256), CVPixelBufferGetDataSize(pixels))
+            }
             CVPixelBufferUnlockBaseAddress(pixels, [])
             adaptor.append(pixels, withPresentationTime: CMTime(value: CMTimeValue(frame), timescale: 30))
         }

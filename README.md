@@ -43,7 +43,7 @@ VideoKit solves each of these:
 | Slow first frame, repeated downloads | `VideoCache` downloads each video once, keeps it on disk and can prefetch it ahead of time |
 | Inline playback | `AutoplayVideo` takes any URL, downloads it through the cache and plays by itself, fills or fits its frame, loops if you want, lets touches through and tells you when it ends |
 | Empty view while loading | `AutoplayVideo` shows your placeholder until the first frame; `VideoFile.poster` makes a cover picture for it |
-| Huge uploads | `VideoFile.compress` keeps a video that already fits, otherwise re-encodes it to HEVC up to 1080p |
+| Huge uploads | `VideoFile.compress` keeps a video that already fits, otherwise re-encodes it to HEVC sized to fit your limit, whatever its length |
 
 ## What's inside
 
@@ -69,7 +69,7 @@ https://github.com/BenjiLoyaApple/VideoKit
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/BenjiLoyaApple/VideoKit", from: "0.5.0")
+    .package(url: "https://github.com/BenjiLoyaApple/VideoKit", from: "0.6.0")
 ]
 ```
 
@@ -189,7 +189,7 @@ It returns a local file for any video URL:
 - **A web URL** (Firebase Storage, a CDN, your server) is downloaded once into the app's Caches folder. The next call — and the next launch — returns that file immediately.
 - **A file URL** (a CloudKit asset, a video in the app bundle) is already on the device, so it's returned as it is.
 - If several views ask for the same video at the same time, it's downloaded once and all of them get the file.
-- Only a successful response is kept. If the server answers with an error (404 for a deleted file, 403 for an expired link), nothing is saved and it throws `VideoError.downloadFailed`; without a connection it throws the `URLError`. The next call tries again.
+- Only a successful response is kept. If the server answers with an error (404 for a deleted file, 403 for an expired link), nothing is saved and it throws `VideoError.downloadFailed(statusCode:)` with the server's status code; without a connection it throws the `URLError`. The next call tries again.
 - The file keeps the extension from the URL (`.mp4`, `.mov`, `.m4v`), so the player recognizes its format.
 
 ### `VideoCache.prefetch(_:)`
@@ -212,6 +212,24 @@ VideoCache.sizeLimit = 500_000_000
 ```
 
 The system may also clear the Caches folder when the device runs low on space; the video is then simply downloaded again.
+
+To clear the cache yourself — on sign-out, or from a "Clear cache" button:
+
+```swift
+VideoCache.removeAll()
+```
+
+### Links that change
+
+Each video is cached by its full URL. Some services sign their links, so the same video gets a new URL every time (S3 and CloudFront signed URLs, links with a fresh token). Tell `VideoCache` which part identifies the video, once at launch:
+
+```swift
+VideoCache.cacheKey = { url in
+    url.absoluteString.components(separatedBy: "?")[0]
+}
+```
+
+Now `…/promo.mp4?token=a` and `…/promo.mp4?token=b` share one file and download once.
 
 ### Your own `URLSession`
 
@@ -282,12 +300,14 @@ ProgressView(value: progress)
 
 `compress(_:maxFileSize:maxResolution:includesAudio:onProgress:)`:
 
-- If the video already fits `maxFileSize` and `maxResolution`, it's copied as it is, without re-encoding: fast, and the quality stays. Otherwise it's re-encoded.
-- `maxResolution` is `.hd1080` by default (HEVC up to 1920×1080). Use `.uhd4K` to keep 4K (HEVC), or `.hd720` for small previews (H.264 up to 1280×720 — AVFoundation has no HEVC preset for 720p).
+- If the video already fits `maxFileSize` and `maxResolution`, it's copied as it is, without re-encoding: fast, and the quality stays.
+- Otherwise it's re-encoded to HEVC with a bitrate worked out from `maxFileSize` and the video's length, so a 2-minute clip fits as well as a 10-second one. When the bitrate gets low, the picture is made smaller too (down to 640 px on the long side), so it stays sharp instead of blocky.
+- A short video doesn't fill the whole limit: the bitrate stops at what looks good for the resolution (6 Mbit/s for 1080p).
+- `maxResolution` is `.hd1080` by default. Use `.uhd4K` to keep 4K, or `.hd720` for small previews.
 - Keeps the sound. For videos that always play muted, pass `includesAudio: false` — the file gets smaller.
 - Keeps the video's orientation, so portrait clips stay portrait.
 - Reports progress from 0 to 1 on the main actor, ending with 1.
-- Throws `VideoError.tooLarge` when even the re-encoded version is over `maxFileSize`. Its message states the limit in readable form: "The video is larger than 15 MB."
+- Throws `VideoError.tooLarge` only when the video is too long for the limit to give it a watchable bitrate (about 150 kbit/s). Its message states the limit in readable form: "The video is larger than 15 MB."
 
 `poster(of:at:)` takes the first frame by default. If the video starts with a fade from black, take a later one:
 

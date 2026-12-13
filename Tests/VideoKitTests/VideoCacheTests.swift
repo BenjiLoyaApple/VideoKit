@@ -45,8 +45,8 @@ struct VideoCacheTests {
         StubURLProtocol.respond(to: url, status: status, body: Data("<html>Not Found</html>".utf8))
 
         // When
-        let first = await #expect(throws: VideoError.downloadFailed) { try await VideoCache.file(for: url) }
-        let second = await #expect(throws: VideoError.downloadFailed) { try await VideoCache.file(for: url) }
+        let first = await #expect(throws: VideoError.downloadFailed(statusCode: status)) { try await VideoCache.file(for: url) }
+        let second = await #expect(throws: VideoError.downloadFailed(statusCode: status)) { try await VideoCache.file(for: url) }
 
         // Then
         #expect(first != nil)
@@ -98,6 +98,40 @@ struct VideoCacheTests {
         // Then
         #expect(file != nil)
         #expect(StubURLProtocol.requestCount(for: url) == 1)
+    }
+
+    @Test
+    func cacheKeyLetsChangingLinksShareOneFile() async throws {
+        // Given
+        let base = StubURLProtocol.makeURL()
+        let first = URL(string: base.absoluteString + "?token=a")!
+        let second = URL(string: base.absoluteString + "?token=b")!
+        StubURLProtocol.respond(to: first, status: 200, body: Data("video".utf8))
+        StubURLProtocol.respond(to: second, status: 200, body: Data("video".utf8))
+        VideoCache.cacheKey = { url in url.absoluteString.components(separatedBy: "?")[0] }
+        defer { VideoCache.cacheKey = { $0.absoluteString } }
+
+        // When
+        let firstFile = try await VideoCache.file(for: first)
+        let secondFile = try await VideoCache.file(for: second)
+
+        // Then
+        #expect(firstFile == secondFile)
+        #expect(StubURLProtocol.requestCount(for: second) == 0)
+    }
+
+    @Test
+    func removeAllDeletesCachedVideos() async throws {
+        // Given
+        let url = StubURLProtocol.makeURL()
+        StubURLProtocol.respond(to: url, status: 200, body: Data("video".utf8))
+        _ = try await VideoCache.file(for: url)
+
+        // When
+        VideoCache.removeAll()
+
+        // Then
+        #expect(VideoCache.cachedFile(for: url) == nil)
     }
 
     @Test

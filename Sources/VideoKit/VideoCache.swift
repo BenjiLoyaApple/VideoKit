@@ -5,24 +5,26 @@ import Foundation
 public enum VideoCache {
     public static var sizeLimit = 150_000_000
     public static var session = URLSession.shared
-    private static var inFlight: [URL: Task<URL, any Error>] = [:]
+    public static var cacheKey: @MainActor (URL) -> String = { $0.absoluteString }
+    private static var inFlight: [String: Task<URL, any Error>] = [:]
 
     public static func file(for url: URL) async throws -> URL {
         if let cached = cachedFile(for: url) {
             try? FileManager.default.setAttributes([.modificationDate: Date.now], ofItemAtPath: cached.path)
             return cached
         }
-        let destination = destination(for: url)
-        let task = inFlight[url] ?? {
+        let key = cacheKey(url)
+        let destination = destination(for: key, pathExtension: url.pathExtension)
+        let task = inFlight[key] ?? {
             let created = Task { [session, sizeLimit] in
                 try await download(url, to: destination, session: session, sizeLimit: sizeLimit)
             }
-            inFlight[url] = created
+            inFlight[key] = created
             return created
         }()
         defer {
-            if inFlight[url] == task {
-                inFlight[url] = nil
+            if inFlight[key] == task {
+                inFlight[key] = nil
             }
         }
         return try await task.value
@@ -38,9 +40,14 @@ public enum VideoCache {
         }
     }
 
+    public static func removeAll() {
+        try? FileManager.default.removeItem(at: directory)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
     static func cachedFile(for url: URL) -> URL? {
         guard !url.isFileURL else { return url }
-        let destination = destination(for: url)
+        let destination = destination(for: cacheKey(url), pathExtension: url.pathExtension)
         return FileManager.default.fileExists(atPath: destination.path) ? destination : nil
     }
 
@@ -50,7 +57,7 @@ public enum VideoCache {
         let (temporaryURL, response) = try await session.download(from: url)
         guard let status = (response as? HTTPURLResponse)?.statusCode, 200..<300 ~= status else {
             try? FileManager.default.removeItem(at: temporaryURL)
-            throw VideoError.downloadFailed
+            throw VideoError.downloadFailed(statusCode: (response as? HTTPURLResponse)?.statusCode ?? 0)
         }
         try? FileManager.default.removeItem(at: destination)
         try FileManager.default.moveItem(at: temporaryURL, to: destination)
@@ -65,9 +72,9 @@ public enum VideoCache {
         return url
     }()
 
-    nonisolated private static func destination(for url: URL) -> URL {
-        let name = SHA256.hash(data: Data(url.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
-        return directory.appending(path: name).appendingPathExtension(url.pathExtension.isEmpty ? "mp4" : url.pathExtension)
+    nonisolated private static func destination(for key: String, pathExtension: String) -> URL {
+        let name = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+        return directory.appending(path: name).appendingPathExtension(pathExtension.isEmpty ? "mp4" : pathExtension)
     }
 
     nonisolated private static func trimCache(keeping kept: URL, sizeLimit: Int) {

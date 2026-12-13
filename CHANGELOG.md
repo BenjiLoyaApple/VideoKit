@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.0
+
+- `VideoFile.compress` fits a video of any length into `maxFileSize`: the bitrate is worked out from the limit and the duration, and the picture gets smaller when the bitrate is low. Before, a long video simply failed with `tooLarge`.
+- A video larger than the limit is no longer copied first just to find out it doesn't fit, so compression starts right away and its progress moves from the start.
+- `.hd720` now encodes to HEVC too.
+- `VideoCache.cacheKey` lets links that change (signed URLs, fresh tokens) share one cached file.
+- `VideoCache.removeAll()` clears the cache.
+- `VideoError.downloadFailed(statusCode:)` carries the server's status code, so you can tell a deleted file (404) from an expired link (403).
+
 ## 0.5.0
 
 - `AutoplayVideo(onReady:)` tells you when the video is ready to play and how long it lasts — no separate download to read the duration.

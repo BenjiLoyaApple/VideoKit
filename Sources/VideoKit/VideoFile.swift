@@ -11,27 +11,165 @@ public nonisolated enum VideoFile {
         onProgress: @escaping @MainActor @Sendable (Double) -> Void = { _ in }
     ) async throws -> URL {
         let composition = try await makeComposition(of: source, includesAudio: includesAudio)
-        if try await fits(composition, within: maxResolution),
+        if fileSize(of: source) <= maxFileSize,
+           try await fits(composition, within: maxResolution),
            await AVAssetExportSession.compatibility(ofExportPreset: AVAssetExportPresetPassthrough, with: composition, outputFileType: .mp4) {
-            let copy = try await export(composition, preset: AVAssetExportPresetPassthrough)
+            let copy = try await passthroughCopy(of: composition)
             if fileSize(of: copy) <= maxFileSize {
                 await onProgress(1)
                 return copy
             }
             try? FileManager.default.removeItem(at: copy)
         }
-        let compressed = try await export(composition, preset: maxResolution.preset, onProgress: onProgress)
-        guard fileSize(of: compressed) <= maxFileSize else {
-            try? FileManager.default.removeItem(at: compressed)
-            throw VideoError.tooLarge(maxFileSize: maxFileSize)
+        let seconds = max(try await composition.load(.duration).seconds, 0.1)
+        let audioBitrate = try await composition.loadTracks(withMediaType: .audio).isEmpty ? 0 : 96_000.0
+        var videoBitrate = min(Double(maxFileSize) * 8 * 0.9 / seconds - audioBitrate, maxResolution.maxBitrate)
+        for _ in 0..<2 {
+            guard videoBitrate >= 150_000 else { break }
+            let output = try await encode(
+                composition,
+                videoBitrate: videoBitrate,
+                audioBitrate: audioBitrate,
+                maxResolution: maxResolution,
+                seconds: seconds,
+                onProgress: onProgress
+            )
+            let size = fileSize(of: output)
+            if size <= maxFileSize {
+                await onProgress(1)
+                return output
+            }
+            try? FileManager.default.removeItem(at: output)
+            videoBitrate *= Double(maxFileSize) / Double(size) * 0.9
         }
-        return compressed
+        throw VideoError.tooLarge(maxFileSize: maxFileSize)
     }
 
     private static func fits(_ composition: AVComposition, within resolution: VideoResolution) async throws -> Bool {
         guard let track = try await composition.loadTracks(withMediaType: .video).first else { return false }
         let size = try await track.load(.naturalSize).applying(try await track.load(.preferredTransform))
         return max(abs(size.width), abs(size.height)) <= resolution.longSide
+    }
+
+    private static func encode(
+        _ asset: AVAsset,
+        videoBitrate: Double,
+        audioBitrate: Double,
+        maxResolution: VideoResolution,
+        seconds: Double,
+        onProgress: @MainActor @Sendable (Double) -> Void
+    ) async throws -> URL {
+        guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else { throw VideoError.loadFailed }
+        let naturalSize = try await videoTrack.load(.naturalSize)
+        let frameRate = Double(try await videoTrack.load(.nominalFrameRate))
+        let size = outputSize(
+            of: naturalSize,
+            bitrate: videoBitrate,
+            frameRate: frameRate > 0 ? frameRate : 30,
+            maxLongSide: maxResolution.longSide
+        )
+        let audioTracks = audioBitrate > 0 ? try await asset.loadTracks(withMediaType: .audio) : []
+
+        let reader = try AVAssetReader(asset: asset)
+        let videoOutput = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        ])
+        videoOutput.alwaysCopiesSampleData = false
+        reader.add(videoOutput)
+        let audioOutput = audioTracks.isEmpty ? nil : AVAssetReaderAudioMixOutput(audioTracks: audioTracks, audioSettings: [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: 44_100,
+            AVNumberOfChannelsKey: 2
+        ])
+        if let audioOutput {
+            reader.add(audioOutput)
+        }
+
+        let output = URL.temporaryDirectory.appending(path: UUID().uuidString).appendingPathExtension("mp4")
+        let writer = try AVAssetWriter(outputURL: output, fileType: .mp4)
+        writer.shouldOptimizeForNetworkUse = true
+        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.hevc,
+            AVVideoWidthKey: Int(size.width),
+            AVVideoHeightKey: Int(size.height),
+            AVVideoScalingModeKey: AVVideoScalingModeResizeAspect,
+            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: Int(videoBitrate)]
+        ])
+        videoInput.transform = try await videoTrack.load(.preferredTransform)
+        videoInput.expectsMediaDataInRealTime = false
+        writer.add(videoInput)
+        let audioInput = audioOutput == nil ? nil : AVAssetWriterInput(mediaType: .audio, outputSettings: [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: 44_100,
+            AVNumberOfChannelsKey: 2,
+            AVEncoderBitRateKey: Int(audioBitrate)
+        ])
+        if let audioInput {
+            writer.add(audioInput)
+        }
+
+        do {
+            guard reader.startReading(), writer.startWriting() else { throw writer.error ?? reader.error ?? VideoError.loadFailed }
+            writer.startSession(atSourceTime: .zero)
+            var isVideoDone = false
+            var isAudioDone = audioInput == nil
+            var reported = 0.0
+            while !(isVideoDone && isAudioDone) {
+                try Task.checkCancellation()
+                var didAppend = false
+                if !isVideoDone, videoInput.isReadyForMoreMediaData {
+                    if let sample = videoOutput.copyNextSampleBuffer() {
+                        guard videoInput.append(sample) else { throw writer.error ?? VideoError.loadFailed }
+                        didAppend = true
+                        let progress = min(sample.presentationTimeStamp.seconds / seconds, 0.99)
+                        if progress - reported >= 0.02 {
+                            reported = progress
+                            await onProgress(progress)
+                        }
+                    } else {
+                        videoInput.markAsFinished()
+                        isVideoDone = true
+                    }
+                }
+                if !isAudioDone, let audioInput, let audioOutput, audioInput.isReadyForMoreMediaData {
+                    if let sample = audioOutput.copyNextSampleBuffer() {
+                        guard audioInput.append(sample) else { throw writer.error ?? VideoError.loadFailed }
+                        didAppend = true
+                    } else {
+                        audioInput.markAsFinished()
+                        isAudioDone = true
+                    }
+                }
+                if !didAppend {
+                    try await Task.sleep(for: .milliseconds(2))
+                }
+            }
+            guard reader.status == .completed else { throw reader.error ?? VideoError.loadFailed }
+            await writer.finishWriting()
+            guard writer.status == .completed else { throw writer.error ?? VideoError.loadFailed }
+            return output
+        } catch {
+            reader.cancelReading()
+            writer.cancelWriting()
+            try? FileManager.default.removeItem(at: output)
+            throw error
+        }
+    }
+
+    private static func outputSize(of naturalSize: CGSize, bitrate: Double, frameRate: Double, maxLongSide: CGFloat) -> CGSize {
+        let longest = max(naturalSize.width, naturalSize.height, 1)
+        let sides = [maxLongSide, 1280, 960, 640].filter { $0 <= maxLongSide }
+        var size = naturalSize
+        for side in sides {
+            let scale = min(1, side / longest)
+            size = CGSize(width: even(naturalSize.width * scale), height: even(naturalSize.height * scale))
+            if bitrate / (size.width * size.height * frameRate) >= 0.04 { break }
+        }
+        return size
+    }
+
+    private static func even(_ value: CGFloat) -> CGFloat {
+        max(2, (value / 2).rounded() * 2)
     }
 
     private static func fileSize(of url: URL) -> Int {
@@ -81,30 +219,12 @@ public nonisolated enum VideoFile {
         return composition
     }
 
-    private static func export(
-        _ composition: AVComposition,
-        preset: String,
-        onProgress: (@MainActor @Sendable (Double) -> Void)? = nil
-    ) async throws -> URL {
-        guard let session = AVAssetExportSession(asset: composition, presetName: preset) else {
+    private static func passthroughCopy(of composition: AVComposition) async throws -> URL {
+        guard let session = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetPassthrough) else {
             throw VideoError.loadFailed
         }
         let output = URL.temporaryDirectory.appending(path: UUID().uuidString).appendingPathExtension("mp4")
-        guard let onProgress else {
-            try await session.export(to: output, as: .mp4)
-            return output
-        }
-        let states = session.states(updateInterval: 0.2)
-        let observer = Task {
-            for await state in states {
-                if case .exporting(let progress) = state {
-                    await onProgress(progress.fractionCompleted)
-                }
-            }
-        }
-        defer { observer.cancel() }
         try await session.export(to: output, as: .mp4)
-        await onProgress(1)
         return output
     }
 }
@@ -114,11 +234,11 @@ public nonisolated enum VideoResolution: Sendable {
     case hd1080
     case uhd4K
 
-    var preset: String {
+    var maxBitrate: Double {
         switch self {
-        case .hd720: AVAssetExportPreset1280x720
-        case .hd1080: AVAssetExportPresetHEVC1920x1080
-        case .uhd4K: AVAssetExportPresetHEVC3840x2160
+        case .hd720: 3_000_000
+        case .hd1080: 6_000_000
+        case .uhd4K: 20_000_000
         }
     }
 
@@ -134,7 +254,7 @@ public nonisolated enum VideoResolution: Sendable {
 public nonisolated enum VideoError: LocalizedError, Equatable {
     case loadFailed
     case tooLarge(maxFileSize: Int)
-    case downloadFailed
+    case downloadFailed(statusCode: Int)
 
     public var errorDescription: String? {
         switch self {
