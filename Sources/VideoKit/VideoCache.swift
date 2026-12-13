@@ -39,7 +39,11 @@ public enum VideoCache {
     @concurrent
     nonisolated private static func download(_ url: URL, to destination: URL) async -> URL? {
         do {
-            let (temporaryURL, _) = try await URLSession.shared.download(from: url)
+            let (temporaryURL, response) = try await URLSession.shared.download(from: url)
+            guard let status = (response as? HTTPURLResponse)?.statusCode, 200..<300 ~= status else {
+                try? FileManager.default.removeItem(at: temporaryURL)
+                throw URLError(.badServerResponse)
+            }
             try? FileManager.default.removeItem(at: destination)
             try FileManager.default.moveItem(at: temporaryURL, to: destination)
             trimCache(keeping: destination)
@@ -64,7 +68,7 @@ public enum VideoCache {
 
     nonisolated private static func destination(for url: URL) -> URL {
         let name = SHA256.hash(data: Data(url.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
-        return directory.appending(path: name).appendingPathExtension("mp4")
+        return directory.appending(path: name).appendingPathExtension(url.pathExtension.isEmpty ? "mp4" : url.pathExtension)
     }
 
     nonisolated private static func trimCache(keeping kept: URL) {

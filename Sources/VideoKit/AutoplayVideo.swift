@@ -4,16 +4,46 @@ import SwiftUI
 public struct AutoplayVideo: View {
     private let url: URL
     private let isPlaying: Bool
+    private let loops: Bool
     private let onFinish: () -> Void
 
-    public init(url: URL, isPlaying: Bool = true, onFinish: @escaping () -> Void = {}) {
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var isAutoplayEnabled = AutoplayVideo.isAutoplayEnabled
+
+    public init(url: URL, isPlaying: Bool = true, loops: Bool = false, onFinish: @escaping () -> Void = {}) {
         self.url = url
         self.isPlaying = isPlaying
+        self.loops = loops
         self.onFinish = onFinish
     }
 
     public var body: some View {
-        PlayerRepresentable(url: url, isPlaying: isPlaying, onFinish: onFinish)
+        ZStack {
+            if isAutoplayEnabled {
+                PlayerRepresentable(
+                    url: url,
+                    isPlaying: isPlaying && scenePhase == .active,
+                    loops: loops,
+                    onFinish: onFinish
+                )
+            }
+        }
+        .allowsHitTesting(false)
+        #if os(iOS)
+        .task {
+            for await _ in NotificationCenter.default.notifications(named: UIAccessibility.videoAutoplayStatusDidChangeNotification) {
+                isAutoplayEnabled = Self.isAutoplayEnabled
+            }
+        }
+        #endif
+    }
+
+    public static var isAutoplayEnabled: Bool {
+        #if os(iOS)
+        UIAccessibility.isVideoAutoplayEnabled
+        #else
+        true
+        #endif
     }
 }
 
@@ -21,6 +51,7 @@ public struct AutoplayVideo: View {
 private struct PlayerRepresentable: UIViewRepresentable {
     let url: URL
     let isPlaying: Bool
+    let loops: Bool
     let onFinish: () -> Void
 
     func makeUIView(context: Context) -> PlayerView {
@@ -28,7 +59,7 @@ private struct PlayerRepresentable: UIViewRepresentable {
     }
 
     func updateUIView(_ view: PlayerView, context: Context) {
-        view.update(url: url, isPlaying: isPlaying, onFinish: onFinish)
+        view.update(url: url, isPlaying: isPlaying, loops: loops, onFinish: onFinish)
     }
 
     static func dismantleUIView(_ view: PlayerView, coordinator: ()) {
@@ -39,6 +70,7 @@ private struct PlayerRepresentable: UIViewRepresentable {
 private struct PlayerRepresentable: NSViewRepresentable {
     let url: URL
     let isPlaying: Bool
+    let loops: Bool
     let onFinish: () -> Void
 
     func makeNSView(context: Context) -> PlayerView {
@@ -46,7 +78,7 @@ private struct PlayerRepresentable: NSViewRepresentable {
     }
 
     func updateNSView(_ view: PlayerView, context: Context) {
-        view.update(url: url, isPlaying: isPlaying, onFinish: onFinish)
+        view.update(url: url, isPlaying: isPlaying, loops: loops, onFinish: onFinish)
     }
 
     static func dismantleNSView(_ view: PlayerView, coordinator: ()) {
@@ -62,9 +94,11 @@ private typealias PlatformView = NSView
 #endif
 
 private final class PlayerView: PlatformView {
-    private let player = AVPlayer()
+    private let player = AVQueuePlayer()
     private let playerLayer = AVPlayerLayer()
+    private var looper: AVPlayerLooper?
     private var url: URL?
+    private var loops = false
     private var onFinish: () -> Void = {}
     private var endObserver: (any NSObjectProtocol)?
 
@@ -87,22 +121,12 @@ private final class PlayerView: PlatformView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func update(url: URL, isPlaying: Bool, onFinish: @escaping () -> Void) {
+    func update(url: URL, isPlaying: Bool, loops: Bool, onFinish: @escaping () -> Void) {
         self.onFinish = onFinish
-        if url != self.url {
+        if url != self.url || loops != self.loops {
             self.url = url
-            let item = AVPlayerItem(url: url)
-            player.replaceCurrentItem(with: item)
-            removeEndObserver()
-            endObserver = NotificationCenter.default.addObserver(
-                forName: AVPlayerItem.didPlayToEndTimeNotification,
-                object: item,
-                queue: .main
-            ) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    self?.onFinish()
-                }
-            }
+            self.loops = loops
+            load(url, loops: loops)
         }
         if isPlaying {
             player.play()
@@ -113,14 +137,38 @@ private final class PlayerView: PlatformView {
 
     func stop() {
         player.pause()
-        removeEndObserver()
+        reset()
     }
 
-    private func removeEndObserver() {
+    private func load(_ url: URL, loops: Bool) {
+        reset()
+        let item = AVPlayerItem(url: url)
+        if loops {
+            player.actionAtItemEnd = .advance
+            looper = AVPlayerLooper(player: player, templateItem: item)
+        } else {
+            player.actionAtItemEnd = .pause
+            player.insert(item, after: nil)
+            endObserver = NotificationCenter.default.addObserver(
+                forName: AVPlayerItem.didPlayToEndTimeNotification,
+                object: item,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.onFinish()
+                }
+            }
+        }
+    }
+
+    private func reset() {
+        looper?.disableLooping()
+        looper = nil
         if let endObserver {
             NotificationCenter.default.removeObserver(endObserver)
         }
         endObserver = nil
+        player.removeAllItems()
     }
 
     private func attachPlayer(_ isInWindow: Bool) {

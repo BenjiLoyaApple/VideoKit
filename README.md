@@ -19,19 +19,20 @@ VideoKit solves each of these:
 | Empty card while loading | `VideoFile.poster` takes the first frame, so you show it as a picture until the video is ready |
 | Repeated downloads | `VideoCache` downloads each video once and keeps it on disk |
 | Video arrives late | `VideoCache.prefetch` starts downloading before the screen appears |
-| Background playback | `AutoplayVideo` plays muted, fills its frame, lets touches through, pauses on demand and tells you when it ends |
+| Background playback | `AutoplayVideo` plays muted, fills its frame, lets touches through, pauses on demand, resumes when the app comes back, respects the system autoplay setting and tells you when it ends |
 
 ## What's inside
 
 | Type | Use it to |
 | --- | --- |
 | `PhotosPickerItem.isVideo`, `loadVideo()` | tell a picked video from a photo and get it as a file |
-| `VideoFile.compress(_:maxFileSize:includesAudio:)` | make a picked video small enough to upload |
-| `VideoFile.poster(of:)` | take the first frame as a picture |
+| `VideoFile.compress(_:maxFileSize:includesAudio:onProgress:)` | make a picked video small enough to upload, with progress |
+| `VideoFile.poster(of:at:)` | take a frame as a picture for the poster |
 | `VideoFile.temporaryCopy(of:)`, `isVideo(_:)` | handle files from the file importer |
 | `VideoCache.file(for:)` | get a local file for a video URL, downloading it once |
 | `VideoCache.prefetch(_:)` | start downloading videos ahead of time |
-| `AutoplayVideo` | play a video in the background of a view |
+| `AutoplayVideo` | play a video in the background of a view, once or in a loop |
+| `AutoplayVideo.isAutoplayEnabled` | whether the person allows videos to play on their own |
 | `VideoError` | what went wrong: the video couldn't be loaded, or it's too large |
 
 ## How it works
@@ -79,7 +80,7 @@ https://github.com/BenjiLoyaApple/VideoKit
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/BenjiLoyaApple/VideoKit", from: "0.1.0")
+    .package(url: "https://github.com/BenjiLoyaApple/VideoKit", from: "0.2.0")
 ]
 ```
 
@@ -141,6 +142,24 @@ What `compress` does:
 
 Both results are temporary files. Show the poster in your form right away, so the admin sees what they picked.
 
+**Show progress.** A long video takes a few seconds to compress. `onProgress` runs on the main actor with a value from 0 to 1, and ends with 1:
+
+```swift
+let video = try await VideoFile.compress(source, maxFileSize: 15_000_000) { value in
+    self.progress = value
+}
+```
+
+```swift
+ProgressView(value: progress)
+```
+
+**Pick another frame for the poster.** If the video starts with a fade from black, its first frame is black. Take a later one:
+
+```swift
+let poster = try await VideoFile.poster(of: video, at: CMTime(seconds: 0.5, preferredTimescale: 600))
+```
+
 ## 3. Save it
 
 Upload the video and the poster with your backend, then remove the temporary files.
@@ -197,7 +216,18 @@ struct PromoCard: View {
 - plays muted and fills its frame, cropping the edges like `scaledToFill()`;
 - lets touches through, so taps reach your buttons and gestures underneath;
 - doesn't keep the screen awake;
-- stops when the view leaves the screen.
+- stops when the view leaves the screen;
+- pauses when the app goes to the background and resumes when it comes back.
+
+**Play in a loop** — for a single card or a banner that should keep moving:
+
+```swift
+AutoplayVideo(url: file, loops: true)
+```
+
+A looping video never ends, so `onFinish` isn't called.
+
+**The system autoplay setting.** On iOS, people can turn off Settings → Accessibility → Motion → Auto-Play Video Previews. `AutoplayVideo` follows it on its own: while it's off, the view shows nothing, so the poster underneath stays, and `onFinish` isn't called. If the setting changes while the screen is open, the view follows at once. On macOS there is no such setting, and videos always play.
 
 **In a carousel**, play only the visible slide and move on when its video ends:
 
@@ -207,10 +237,12 @@ AutoplayVideo(url: file, isPlaying: isCurrentSlide && !isPaused) {
 }
 ```
 
-To decide how long a slide should stay, read the video's duration from the file:
+To decide how long a slide should stay, read the video's duration from the file. When autoplay is off, the video doesn't play, so use your usual slide time:
 
 ```swift
-let seconds = try await AVURLAsset(url: file).load(.duration).seconds
+let seconds = AutoplayVideo.isAutoplayEnabled
+    ? try await AVURLAsset(url: file).load(.duration).seconds
+    : slideInterval
 ```
 
 If you pass another URL to the same `AutoplayVideo`, it switches to that video in place.
@@ -222,7 +254,8 @@ If you pass another URL to the same `AutoplayVideo`, it switches to that video i
 - **A web URL** (Firebase Storage, a CDN) is downloaded once into the app's Caches folder. The next call — and the next launch — returns that file immediately.
 - **A file URL** (a CloudKit asset, a video in the app bundle) is already on the device, so it's returned as it is.
 - If two cards ask for the same video at the same time, it's downloaded once and both get the file.
-- It returns `nil` when the download fails — keep showing the poster.
+- Only a successful response is kept. If the server answers with an error (404 for a deleted file, 403 for an expired link), nothing is saved and `file(for:)` returns `nil` — keep showing the poster. The next call tries again.
+- The file keeps the extension from the URL (`.mp4`, `.mov`, `.m4v`), so the player recognizes its format.
 
 The cache keeps up to 150 MB. When it's full, the videos watched longest ago are deleted first. The system may also clear the Caches folder when the device runs low on space; the video is then simply downloaded again.
 

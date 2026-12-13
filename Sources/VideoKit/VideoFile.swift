@@ -3,13 +3,41 @@ import UniformTypeIdentifiers
 
 public nonisolated enum VideoFile {
     @concurrent
-    public static func compress(_ source: URL, maxFileSize: Int, includesAudio: Bool = false) async throws -> URL {
-        var presets = [AVAssetExportPresetHEVC1920x1080]
-        let composition = try await makeComposition(of: source, includesAudio: includesAudio)
-        if await AVAssetExportSession.compatibility(ofExportPreset: AVAssetExportPresetPassthrough, with: composition, outputFileType: .mp4) {
-            presets.append(AVAssetExportPresetPassthrough)
+    public static func compress(
+        _ source: URL,
+        maxFileSize: Int,
+        includesAudio: Bool = false,
+        onProgress: @escaping @MainActor @Sendable (Double) -> Void = { _ in }
+    ) async throws -> URL {
+        let outputs = try await withThrowingTaskGroup(of: URL?.self) { group in
+            group.addTask {
+                let composition = try await makeComposition(of: source, includesAudio: includesAudio)
+                return try await export(composition, preset: AVAssetExportPresetHEVC1920x1080, onProgress: onProgress)
+            }
+            group.addTask {
+                let composition = try await makeComposition(of: source, includesAudio: includesAudio)
+                guard await AVAssetExportSession.compatibility(
+                    ofExportPreset: AVAssetExportPresetPassthrough,
+                    with: composition,
+                    outputFileType: .mp4
+                ) else { return nil }
+                return try await export(composition, preset: AVAssetExportPresetPassthrough)
+            }
+            var outputs: [URL] = []
+            do {
+                for try await output in group {
+                    if let output {
+                        outputs.append(output)
+                    }
+                }
+            } catch {
+                for output in outputs {
+                    try? FileManager.default.removeItem(at: output)
+                }
+                throw error
+            }
+            return outputs
         }
-        let outputs = try await export(source, includesAudio: includesAudio, presets: presets)
 
         let sized = outputs.map { (url: $0, size: (try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? .max) }
         guard let smallest = sized.min(by: { $0.size < $1.size }) else { throw VideoError.loadFailed }
@@ -24,10 +52,12 @@ public nonisolated enum VideoFile {
     }
 
     @concurrent
-    public static func poster(of video: URL) async throws -> CGImage {
+    public static func poster(of video: URL, at time: CMTime = .zero) async throws -> CGImage {
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: video))
         generator.appliesPreferredTrackTransform = true
-        return try await generator.image(at: .zero).image
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        return try await generator.image(at: time).image
     }
 
     public static func temporaryCopy(of url: URL) throws -> URL {
@@ -64,35 +94,30 @@ public nonisolated enum VideoFile {
         return composition
     }
 
-    private static func export(_ source: URL, includesAudio: Bool, presets: [String]) async throws -> [URL] {
-        var outputs: [URL] = []
-        do {
-            try await withThrowingTaskGroup(of: URL.self) { group in
-                for preset in presets {
-                    group.addTask {
-                        let composition = try await makeComposition(of: source, includesAudio: includesAudio)
-                        return try await export(composition, preset: preset)
-                    }
-                }
-                for try await output in group {
-                    outputs.append(output)
-                }
-            }
-            return outputs
-        } catch {
-            for output in outputs {
-                try? FileManager.default.removeItem(at: output)
-            }
-            throw error
-        }
-    }
-
-    private static func export(_ composition: AVComposition, preset: String) async throws -> URL {
+    private static func export(
+        _ composition: AVComposition,
+        preset: String,
+        onProgress: (@MainActor @Sendable (Double) -> Void)? = nil
+    ) async throws -> URL {
         guard let session = AVAssetExportSession(asset: composition, presetName: preset) else {
             throw VideoError.loadFailed
         }
         let output = URL.temporaryDirectory.appending(path: UUID().uuidString).appendingPathExtension("mp4")
+        guard let onProgress else {
+            try await session.export(to: output, as: .mp4)
+            return output
+        }
+        let states = session.states(updateInterval: 0.2)
+        let observer = Task {
+            for await state in states {
+                if case .exporting(let progress) = state {
+                    await onProgress(progress.fractionCompleted)
+                }
+            }
+        }
+        defer { observer.cancel() }
         try await session.export(to: output, as: .mp4)
+        await onProgress(1)
         return output
     }
 }
