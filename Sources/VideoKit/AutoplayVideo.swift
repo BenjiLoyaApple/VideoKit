@@ -1,16 +1,18 @@
 import AVFoundation
 import SwiftUI
 
-public struct AutoplayVideo: View {
+public struct AutoplayVideo<Placeholder: View>: View {
     private let url: URL
     private let isPlaying: Bool
     private let loops: Bool
     private let isMuted: Bool
     private let contentMode: SwiftUI.ContentMode
     private let onFinish: () -> Void
+    private let placeholder: Placeholder
 
     @Environment(\.scenePhase) private var scenePhase
-    @State private var isAutoplayEnabled = AutoplayVideo.isAutoplayEnabled
+    @State private var isAutoplayEnabled = AutoplayVideo<EmptyView>.isAutoplayEnabled
+    @State private var downloaded: Download?
 
     public init(
         url: URL,
@@ -18,7 +20,8 @@ public struct AutoplayVideo: View {
         loops: Bool = false,
         isMuted: Bool = true,
         contentMode: SwiftUI.ContentMode = .fill,
-        onFinish: @escaping () -> Void = {}
+        onFinish: @escaping () -> Void = {},
+        @ViewBuilder placeholder: () -> Placeholder
     ) {
         self.url = url
         self.isPlaying = isPlaying
@@ -26,13 +29,20 @@ public struct AutoplayVideo: View {
         self.isMuted = isMuted
         self.contentMode = contentMode
         self.onFinish = onFinish
+        self.placeholder = placeholder()
+    }
+
+    private var file: URL? {
+        if let downloaded, downloaded.source == url { return downloaded.file }
+        return VideoCache.cachedFile(for: url)
     }
 
     public var body: some View {
         ZStack {
-            if isAutoplayEnabled {
+            placeholder
+            if isAutoplayEnabled, let file {
                 PlayerRepresentable(
-                    url: url,
+                    url: file,
                     isPlaying: isPlaying && scenePhase == .active,
                     loops: loops,
                     isMuted: isMuted,
@@ -42,13 +52,39 @@ public struct AutoplayVideo: View {
             }
         }
         .allowsHitTesting(false)
+        .task(id: url) {
+            guard isAutoplayEnabled, file == nil else { return }
+            do {
+                let file = try await VideoCache.file(for: url)
+                downloaded = Download(source: url, file: file)
+            } catch {
+                #if DEBUG
+                print("[AutoplayVideo] Video unavailable: \(error.localizedDescription)")
+                #endif
+            }
+        }
         #if os(iOS)
         .task {
             for await _ in NotificationCenter.default.notifications(named: UIAccessibility.videoAutoplayStatusDidChangeNotification) {
-                isAutoplayEnabled = Self.isAutoplayEnabled
+                isAutoplayEnabled = AutoplayVideo<EmptyView>.isAutoplayEnabled
             }
         }
         #endif
+    }
+}
+
+extension AutoplayVideo where Placeholder == EmptyView {
+    public init(
+        url: URL,
+        isPlaying: Bool = true,
+        loops: Bool = false,
+        isMuted: Bool = true,
+        contentMode: SwiftUI.ContentMode = .fill,
+        onFinish: @escaping () -> Void = {}
+    ) {
+        self.init(url: url, isPlaying: isPlaying, loops: loops, isMuted: isMuted, contentMode: contentMode, onFinish: onFinish) {
+            EmptyView()
+        }
     }
 
     public static var isAutoplayEnabled: Bool {
@@ -58,6 +94,11 @@ public struct AutoplayVideo: View {
         true
         #endif
     }
+}
+
+private struct Download {
+    let source: URL
+    let file: URL
 }
 
 #if os(iOS)

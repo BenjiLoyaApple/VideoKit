@@ -9,46 +9,25 @@ public nonisolated enum VideoFile {
         includesAudio: Bool = true,
         onProgress: @escaping @MainActor @Sendable (Double) -> Void = { _ in }
     ) async throws -> URL {
-        let outputs = try await withThrowingTaskGroup(of: URL?.self) { group in
-            group.addTask {
-                let composition = try await makeComposition(of: source, includesAudio: includesAudio)
-                return try await export(composition, preset: AVAssetExportPresetHEVC1920x1080, onProgress: onProgress)
+        let composition = try await makeComposition(of: source, includesAudio: includesAudio)
+        if await AVAssetExportSession.compatibility(ofExportPreset: AVAssetExportPresetPassthrough, with: composition, outputFileType: .mp4) {
+            let copy = try await export(composition, preset: AVAssetExportPresetPassthrough)
+            if fileSize(of: copy) <= maxFileSize {
+                await onProgress(1)
+                return copy
             }
-            group.addTask {
-                let composition = try await makeComposition(of: source, includesAudio: includesAudio)
-                guard await AVAssetExportSession.compatibility(
-                    ofExportPreset: AVAssetExportPresetPassthrough,
-                    with: composition,
-                    outputFileType: .mp4
-                ) else { return nil }
-                return try await export(composition, preset: AVAssetExportPresetPassthrough)
-            }
-            var outputs: [URL] = []
-            do {
-                for try await output in group {
-                    if let output {
-                        outputs.append(output)
-                    }
-                }
-            } catch {
-                for output in outputs {
-                    try? FileManager.default.removeItem(at: output)
-                }
-                throw error
-            }
-            return outputs
+            try? FileManager.default.removeItem(at: copy)
         }
-
-        let sized = outputs.map { (url: $0, size: (try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? .max) }
-        guard let smallest = sized.min(by: { $0.size < $1.size }) else { throw VideoError.loadFailed }
-        for output in sized where output.url != smallest.url {
-            try? FileManager.default.removeItem(at: output.url)
-        }
-        guard smallest.size <= maxFileSize else {
-            try? FileManager.default.removeItem(at: smallest.url)
+        let compressed = try await export(composition, preset: AVAssetExportPresetHEVC1920x1080, onProgress: onProgress)
+        guard fileSize(of: compressed) <= maxFileSize else {
+            try? FileManager.default.removeItem(at: compressed)
             throw VideoError.tooLarge(maxFileSize: maxFileSize)
         }
-        return smallest.url
+        return compressed
+    }
+
+    private static func fileSize(of url: URL) -> Int {
+        (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? .max
     }
 
     @concurrent
@@ -122,16 +101,19 @@ public nonisolated enum VideoFile {
     }
 }
 
-public nonisolated enum VideoError: LocalizedError {
+public nonisolated enum VideoError: LocalizedError, Equatable {
     case loadFailed
     case tooLarge(maxFileSize: Int)
+    case downloadFailed
 
     public var errorDescription: String? {
         switch self {
         case .loadFailed:
-            String(localized: "Failed to load the selected video.")
+            String(localized: "Failed to load the selected video.", bundle: .module)
         case .tooLarge(let maxFileSize):
-            String(localized: "The video is larger than \(maxFileSize.formatted(.byteCount(style: .file))).")
+            String(localized: "The video is larger than \(maxFileSize.formatted(.byteCount(style: .file))).", bundle: .module)
+        case .downloadFailed:
+            String(localized: "The video couldn't be downloaded.", bundle: .module)
         }
     }
 }

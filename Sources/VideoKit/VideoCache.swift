@@ -4,25 +4,28 @@ import Foundation
 @MainActor
 public enum VideoCache {
     public static var sizeLimit = 150_000_000
-    private static var inFlight: [URL: Task<URL?, Never>] = [:]
+    public static var session = URLSession.shared
+    private static var inFlight: [URL: Task<URL, any Error>] = [:]
 
-    public static func file(for url: URL) async -> URL? {
-        guard !url.isFileURL else { return url }
-        let destination = destination(for: url)
-        if FileManager.default.fileExists(atPath: destination.path) {
-            try? FileManager.default.setAttributes([.modificationDate: Date.now], ofItemAtPath: destination.path)
-            return destination
+    public static func file(for url: URL) async throws -> URL {
+        if let cached = cachedFile(for: url) {
+            try? FileManager.default.setAttributes([.modificationDate: Date.now], ofItemAtPath: cached.path)
+            return cached
         }
+        let destination = destination(for: url)
         let task = inFlight[url] ?? {
-            let created = Task { [sizeLimit] in await download(url, to: destination, sizeLimit: sizeLimit) }
+            let created = Task { [session, sizeLimit] in
+                try await download(url, to: destination, session: session, sizeLimit: sizeLimit)
+            }
             inFlight[url] = created
             return created
         }()
-        let file = await task.value
-        if inFlight[url] == task {
-            inFlight[url] = nil
+        defer {
+            if inFlight[url] == task {
+                inFlight[url] = nil
+            }
         }
-        return file
+        return try await task.value
     }
 
     public static func prefetch(_ urls: [URL]) {
@@ -30,33 +33,29 @@ public enum VideoCache {
         guard !remote.isEmpty else { return }
         Task {
             for url in remote {
-                _ = await file(for: url)
+                _ = try? await file(for: url)
             }
         }
     }
 
+    static func cachedFile(for url: URL) -> URL? {
+        guard !url.isFileURL else { return url }
+        let destination = destination(for: url)
+        return FileManager.default.fileExists(atPath: destination.path) ? destination : nil
+    }
+
     // MARK: - Download
     @concurrent
-    nonisolated private static func download(_ url: URL, to destination: URL, sizeLimit: Int) async -> URL? {
-        do {
-            let (temporaryURL, response) = try await URLSession.shared.download(from: url)
-            guard let status = (response as? HTTPURLResponse)?.statusCode, 200..<300 ~= status else {
-                try? FileManager.default.removeItem(at: temporaryURL)
-                throw URLError(.badServerResponse)
-            }
-            try? FileManager.default.removeItem(at: destination)
-            try FileManager.default.moveItem(at: temporaryURL, to: destination)
-            trimCache(keeping: destination, sizeLimit: sizeLimit)
-            #if DEBUG
-            print("[VideoCache] Video downloaded to the cache.")
-            #endif
-            return destination
-        } catch {
-            #if DEBUG
-            print("[VideoCache] Video download failed: \(error.localizedDescription)")
-            #endif
-            return nil
+    nonisolated private static func download(_ url: URL, to destination: URL, session: URLSession, sizeLimit: Int) async throws -> URL {
+        let (temporaryURL, response) = try await session.download(from: url)
+        guard let status = (response as? HTTPURLResponse)?.statusCode, 200..<300 ~= status else {
+            try? FileManager.default.removeItem(at: temporaryURL)
+            throw VideoError.downloadFailed
         }
+        try? FileManager.default.removeItem(at: destination)
+        try FileManager.default.moveItem(at: temporaryURL, to: destination)
+        trimCache(keeping: destination, sizeLimit: sizeLimit)
+        return destination
     }
 
     // MARK: - Files

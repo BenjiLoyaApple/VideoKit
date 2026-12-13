@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.0
+
+- `AutoplayVideo(url:)` takes a web URL and downloads it through `VideoCache` itself — one line, no `.task` or state.
+- `AutoplayVideo { placeholder }` shows a view while the video downloads, until its first frame, and while autoplay is off.
+- `VideoCache.file(for:)` throws instead of returning `nil`: `VideoError.downloadFailed` for an error response, `URLError` without a connection.
+- `VideoCache.session` sets the `URLSession` for downloads, for example to add an auth header.
+- `VideoFile.compress` keeps a video that already fits as it is and re-encodes only when needed: faster, with no second export running alongside.
+- Error messages come translated into English, Russian and Arabic.
+
 ## 0.3.0
 
 - `AutoplayVideo(isMuted:)`: play with sound when you need it. Videos stay muted by default.

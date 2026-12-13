@@ -13,25 +13,19 @@ Use it for any short clips in your app: product and promo videos, feeds and stor
 ```swift
 import VideoKit
 
-struct ClipView: View {
-    let videoURL: URL
-    @State private var file: URL?
-
-    var body: some View {
-        ZStack {
-            Color.black
-            if let file {
-                AutoplayVideo(url: file, loops: true)
-            }
-        }
-        .task {
-            file = await VideoCache.file(for: videoURL)
-        }
-    }
-}
+AutoplayVideo(url: videoURL, loops: true)
+    .frame(height: 240)
 ```
 
 That's all. The video downloads once, plays muted in a loop and fills the frame. Next time — on this screen or after a relaunch — it starts at once from disk.
+
+Show something while it downloads:
+
+```swift
+AutoplayVideo(url: videoURL, loops: true) {
+    Color.black
+}
+```
 
 ## Why you need it
 
@@ -47,19 +41,19 @@ VideoKit solves each of these:
 | Problem | What VideoKit does |
 | --- | --- |
 | Slow first frame, repeated downloads | `VideoCache` downloads each video once, keeps it on disk and can prefetch it ahead of time |
-| Inline playback | `AutoplayVideo` plays by itself, fills or fits its frame, loops if you want, lets touches through and tells you when it ends |
-| Empty view while loading | `VideoFile.poster` takes a frame to show as a picture until the video is ready |
-| Huge uploads | `VideoFile.compress` re-encodes to HEVC up to 1080p and checks a size limit |
+| Inline playback | `AutoplayVideo` takes any URL, downloads it through the cache and plays by itself, fills or fits its frame, loops if you want, lets touches through and tells you when it ends |
+| Empty view while loading | `AutoplayVideo` shows your placeholder until the first frame; `VideoFile.poster` makes a cover picture for it |
+| Huge uploads | `VideoFile.compress` keeps a video that already fits, otherwise re-encodes it to HEVC up to 1080p |
 
 ## What's inside
 
 | Type | Use it to |
 | --- | --- |
-| `AutoplayVideo` | play a video inline: muted or with sound, fill or fit, once or in a loop |
+| `AutoplayVideo` | play a video from any URL inline: muted or with sound, fill or fit, once or in a loop, with a placeholder |
 | `VideoCache` | get a local file for a video URL, downloading it once; prefetch videos ahead of time |
 | `VideoFile` | compress a video for upload, take a poster frame, handle files from the file importer |
 | `PhotosPickerItem.isVideo`, `loadVideo()` | tell a picked video from a photo and get it as a file |
-| `VideoError` | what went wrong: the video couldn't be loaded, or it's too large |
+| `VideoError` | what went wrong: the video couldn't be loaded or downloaded, or it's too large |
 
 You can use any part on its own: only the player, only the cache, or only compression.
 
@@ -75,7 +69,7 @@ https://github.com/BenjiLoyaApple/VideoKit
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/BenjiLoyaApple/VideoKit", from: "0.3.0")
+    .package(url: "https://github.com/BenjiLoyaApple/VideoKit", from: "0.4.0")
 ]
 ```
 
@@ -87,24 +81,26 @@ Then `import VideoKit` in the files that use it.
 
 ```swift
 AutoplayVideo(
-    url: file,
+    url: videoURL,
     isPlaying: true,
     loops: false,
     isMuted: true,
-    contentMode: .fill
+    contentMode: .fill,
+    onFinish: { /* the video reached its end */ }
 ) {
-    // the video reached its end
+    // optional placeholder
 }
 ```
 
 | Parameter | Default | What it does |
 | --- | --- | --- |
-| `url` | — | a local file, usually from `VideoCache.file(for:)` |
+| `url` | — | a web URL (downloaded once through `VideoCache`) or a local file |
 | `isPlaying` | `true` | `false` pauses the video |
 | `loops` | `false` | `true` plays it again and again without a gap |
 | `isMuted` | `true` | `false` plays the sound |
 | `contentMode` | `.fill` | `.fill` covers the frame and crops the edges; `.fit` shows the whole video with bars |
 | `onFinish` | nothing | called when the video ends; never called when `loops` is `true` |
+| `placeholder` | nothing | shown while the video downloads and until its first frame, and while autoplay is off |
 
 What it does on its own, so you don't have to:
 
@@ -113,11 +109,12 @@ What it does on its own, so you don't have to:
 - stops when the view leaves the screen;
 - pauses when the app goes to the background and resumes when it comes back;
 - switches to another video in place when you pass a new `url`;
-- follows the iOS setting **Accessibility → Motion → Auto-Play Video Previews**: while it's off, the view shows nothing (so whatever is underneath stays visible) and `onFinish` isn't called. `AutoplayVideo.isAutoplayEnabled` tells you the current value. On macOS there's no such setting and videos always play.
+- follows the iOS setting **Accessibility → Motion → Auto-Play Video Previews**: while it's off, the view shows only the placeholder and `onFinish` isn't called. `AutoplayVideo.isAutoplayEnabled` tells you the current value. On macOS there's no such setting and videos always play.
 
 `AutoplayVideo` has no controls. For a video people watch with play, seek and full screen buttons, use Apple's `VideoPlayer` — and still give it the file from `VideoCache`, so it plays from disk:
 
 ```swift
+let file = try await VideoCache.file(for: videoURL)
 VideoPlayer(player: AVPlayer(url: file))
 ```
 
@@ -126,20 +123,20 @@ VideoPlayer(player: AVPlayer(url: file))
 **Animated background**
 
 ```swift
-AutoplayVideo(url: file, loops: true)
+AutoplayVideo(url: videoURL, loops: true)
     .ignoresSafeArea()
 ```
 
 **A clip with sound, shown whole**
 
 ```swift
-AutoplayVideo(url: file, isMuted: false, contentMode: .fit)
+AutoplayVideo(url: videoURL, isMuted: false, contentMode: .fit)
 ```
 
 **A poster while the video loads**
 
 ```swift
-ZStack {
+AutoplayVideo(url: videoURL, loops: true) {
     AsyncImage(url: posterURL) { image in
         image
             .resizable()
@@ -147,28 +144,20 @@ ZStack {
     } placeholder: {
         Color.secondary
     }
-    if let file {
-        AutoplayVideo(url: file, loops: true)
-    }
-}
-.task {
-    file = await VideoCache.file(for: videoURL)
 }
 ```
 
 **A carousel** that plays only the visible slide and moves on when its video ends:
 
 ```swift
-AutoplayVideo(url: file, isPlaying: isCurrentSlide) {
-    showNextSlide()
-}
+AutoplayVideo(url: videoURL, isPlaying: isCurrentSlide, onFinish: showNextSlide)
 ```
 
 To decide how long a slide stays, read the video's duration. When autoplay is off, the video doesn't play, so use your usual slide time:
 
 ```swift
 let seconds = AutoplayVideo.isAutoplayEnabled
-    ? try await AVURLAsset(url: file).load(.duration).seconds
+    ? try await AVURLAsset(url: VideoCache.file(for: videoURL)).load(.duration).seconds
     : slideInterval
 ```
 
@@ -176,12 +165,22 @@ let seconds = AutoplayVideo.isAutoplayEnabled
 
 ### `VideoCache.file(for:)`
 
-Returns a local file for any video URL:
+`AutoplayVideo` calls it for you. Call it yourself when you need the file — for another player, to read the duration, to share it:
+
+```swift
+do {
+    let file = try await VideoCache.file(for: videoURL)
+} catch {
+    print(error.localizedDescription)
+}
+```
+
+It returns a local file for any video URL:
 
 - **A web URL** (Firebase Storage, a CDN, your server) is downloaded once into the app's Caches folder. The next call — and the next launch — returns that file immediately.
 - **A file URL** (a CloudKit asset, a video in the app bundle) is already on the device, so it's returned as it is.
 - If several views ask for the same video at the same time, it's downloaded once and all of them get the file.
-- Only a successful response is kept. If the server answers with an error (404 for a deleted file, 403 for an expired link), nothing is saved and it returns `nil`. The next call tries again.
+- Only a successful response is kept. If the server answers with an error (404 for a deleted file, 403 for an expired link), nothing is saved and it throws `VideoError.downloadFailed`; without a connection it throws the `URLError`. The next call tries again.
 - The file keeps the extension from the URL (`.mp4`, `.mov`, `.m4v`), so the player recognizes its format.
 
 ### `VideoCache.prefetch(_:)`
@@ -204,6 +203,16 @@ VideoCache.sizeLimit = 500_000_000
 ```
 
 The system may also clear the Caches folder when the device runs low on space; the video is then simply downloaded again.
+
+### Your own `URLSession`
+
+Videos download through `URLSession.shared`. Pass your own session once at launch to add headers such as an auth token, or to change timeouts:
+
+```swift
+let configuration = URLSessionConfiguration.default
+configuration.httpAdditionalHeaders = ["Authorization": "Bearer \(token)"]
+VideoCache.session = URLSession(configuration: configuration)
+```
 
 ## Adding videos people pick
 
@@ -264,11 +273,11 @@ ProgressView(value: progress)
 
 `compress(_:maxFileSize:includesAudio:onProgress:)`:
 
-- Makes two versions at the same time: HEVC at up to 1920×1080, and the original stream copied without re-encoding (when the format allows it). It keeps the smaller one and deletes the other.
+- If the video already fits `maxFileSize`, it's copied as it is, without re-encoding: fast, and the quality stays. Otherwise it's re-encoded to HEVC at up to 1920×1080.
 - Keeps the sound. For videos that always play muted, pass `includesAudio: false` — the file gets smaller.
 - Keeps the video's orientation, so portrait clips stay portrait.
 - Reports progress from 0 to 1 on the main actor, ending with 1.
-- Throws `VideoError.tooLarge` when even the smaller version is over `maxFileSize`. Its message states the limit in readable form: "The video is larger than 15 MB."
+- Throws `VideoError.tooLarge` when even the re-encoded version is over `maxFileSize`. Its message states the limit in readable form: "The video is larger than 15 MB."
 
 `poster(of:at:)` takes the first frame by default. If the video starts with a fade from black, take a later one:
 
@@ -298,13 +307,14 @@ record["poster"] = CKAsset(fileURL: posterFile)
 try await database.save(record)
 ```
 
-With CloudKit, keep the asset files between launches with [`CloudKitAssetCache` from CloudKitImages](https://github.com/BenjiLoyaApple/CloudKitImages#1-keep-asset-files-between-launches) (`fileExtension: "mp4"`): an asset's own `fileURL` is temporary and changes on every fetch. Then pass that file to `AutoplayVideo` — `VideoCache` returns file URLs as they are.
+With CloudKit, keep the asset files between launches with [`CloudKitAssetCache` from CloudKitImages](https://github.com/BenjiLoyaApple/CloudKitImages#1-keep-asset-files-between-launches) (`fileExtension: "mp4"`): an asset's own `fileURL` is temporary and changes on every fetch. Then pass that file to `AutoplayVideo` — file URLs play as they are, without a download.
 
 ## Localization
 
-Error messages are looked up in your app's `Localizable.xcstrings`. Add these keys to translate them:
+Error messages come translated into English, Russian and Arabic. For other languages, add the keys to your app's `Localizable.xcstrings`:
 
 - `Failed to load the selected video.`
+- `The video couldn't be downloaded.`
 - `The video is larger than %@.`
 
 ## Changes
