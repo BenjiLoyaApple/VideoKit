@@ -140,6 +140,7 @@ public nonisolated enum VideoFile {
             var reported = 0.0
             while !(isVideoDone && isAudioDone) {
                 try Task.checkCancellation()
+                if writer.status == .failed { throw writer.error ?? VideoError.loadFailed }
                 var didAppend = false
                 if !isVideoDone, videoInput.isReadyForMoreMediaData {
                     if let sample = videoOutput.copyNextSampleBuffer() {

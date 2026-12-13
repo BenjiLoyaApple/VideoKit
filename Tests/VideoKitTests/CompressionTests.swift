@@ -3,6 +3,7 @@ import VideoToolbox
 import Testing
 @testable import VideoKit
 
+@Suite(.timeLimit(.minutes(1)))
 struct CompressionTests {
     @Test
     func compressedVideoFitsTheLimitAndHasNoSound() async throws {
@@ -249,6 +250,7 @@ private enum TestVideo {
         writer.startSession(atSourceTime: .zero)
         for frame in 0..<frames {
             while !input.isReadyForMoreMediaData {
+                if writer.status == .failed { throw try #require(writer.error) }
                 try await Task.sleep(for: .milliseconds(5))
             }
             let pool = try #require(adaptor.pixelBufferPool)
