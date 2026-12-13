@@ -8,6 +8,7 @@ public struct AutoplayVideo<Placeholder: View>: View {
     private let isMuted: Bool
     private let contentMode: SwiftUI.ContentMode
     private let onFinish: () -> Void
+    private let onReady: (TimeInterval) -> Void
     private let placeholder: Placeholder
 
     @Environment(\.scenePhase) private var scenePhase
@@ -21,6 +22,7 @@ public struct AutoplayVideo<Placeholder: View>: View {
         isMuted: Bool = true,
         contentMode: SwiftUI.ContentMode = .fill,
         onFinish: @escaping () -> Void = {},
+        onReady: @escaping (TimeInterval) -> Void = { _ in },
         @ViewBuilder placeholder: () -> Placeholder
     ) {
         self.url = url
@@ -29,6 +31,7 @@ public struct AutoplayVideo<Placeholder: View>: View {
         self.isMuted = isMuted
         self.contentMode = contentMode
         self.onFinish = onFinish
+        self.onReady = onReady
         self.placeholder = placeholder()
     }
 
@@ -52,11 +55,19 @@ public struct AutoplayVideo<Placeholder: View>: View {
             }
         }
         .allowsHitTesting(false)
-        .task(id: url) {
-            guard isAutoplayEnabled, file == nil else { return }
+        .task(id: LoadKey(url: url, isAutoplayEnabled: isAutoplayEnabled)) {
+            guard isAutoplayEnabled else { return }
             do {
-                let file = try await VideoCache.file(for: url)
-                downloaded = Download(source: url, file: file)
+                let file: URL
+                if let ready = self.file {
+                    file = ready
+                } else {
+                    file = try await VideoCache.file(for: url)
+                    downloaded = Download(source: url, file: file)
+                }
+                let duration = try await AVURLAsset(url: file).load(.duration)
+                guard !Task.isCancelled else { return }
+                onReady(duration.seconds)
             } catch {
                 #if DEBUG
                 print("[AutoplayVideo] Video unavailable: \(error.localizedDescription)")
@@ -80,9 +91,10 @@ extension AutoplayVideo where Placeholder == EmptyView {
         loops: Bool = false,
         isMuted: Bool = true,
         contentMode: SwiftUI.ContentMode = .fill,
-        onFinish: @escaping () -> Void = {}
+        onFinish: @escaping () -> Void = {},
+        onReady: @escaping (TimeInterval) -> Void = { _ in }
     ) {
-        self.init(url: url, isPlaying: isPlaying, loops: loops, isMuted: isMuted, contentMode: contentMode, onFinish: onFinish) {
+        self.init(url: url, isPlaying: isPlaying, loops: loops, isMuted: isMuted, contentMode: contentMode, onFinish: onFinish, onReady: onReady) {
             EmptyView()
         }
     }
@@ -99,6 +111,11 @@ extension AutoplayVideo where Placeholder == EmptyView {
 private struct Download {
     let source: URL
     let file: URL
+}
+
+private struct LoadKey: Equatable {
+    let url: URL
+    let isAutoplayEnabled: Bool
 }
 
 #if os(iOS)

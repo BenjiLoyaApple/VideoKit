@@ -46,12 +46,28 @@ struct CompressionTests {
         defer { try? FileManager.default.removeItem(at: source) }
 
         // When
-        let video = try await VideoFile.compress(source, maxFileSize: 10_000_000)
+        let video = try await VideoFile.compress(source, maxFileSize: 10_000_000, maxResolution: .uhd4K)
         defer { try? FileManager.default.removeItem(at: video) }
 
         // Then
         let track = try #require(try await AVURLAsset(url: video).loadTracks(withMediaType: .video).first)
         #expect(try await track.load(.naturalSize) == CGSize(width: 2560, height: 1440))
+    }
+
+    @Test
+    func videoAboveTheResolutionIsScaledDown() async throws {
+        // Given
+        let source = try await TestVideo.make(width: 1920, height: 1080)
+        defer { try? FileManager.default.removeItem(at: source) }
+
+        // When
+        let video = try await VideoFile.compress(source, maxFileSize: 10_000_000, maxResolution: .hd720)
+        defer { try? FileManager.default.removeItem(at: video) }
+
+        // Then
+        let track = try #require(try await AVURLAsset(url: video).loadTracks(withMediaType: .video).first)
+        let size = try await track.load(.naturalSize)
+        #expect(max(size.width, size.height) <= 1280)
     }
 
     @Test

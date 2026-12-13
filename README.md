@@ -69,7 +69,7 @@ https://github.com/BenjiLoyaApple/VideoKit
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/BenjiLoyaApple/VideoKit", from: "0.4.0")
+    .package(url: "https://github.com/BenjiLoyaApple/VideoKit", from: "0.5.0")
 ]
 ```
 
@@ -86,7 +86,8 @@ AutoplayVideo(
     loops: false,
     isMuted: true,
     contentMode: .fill,
-    onFinish: { /* the video reached its end */ }
+    onFinish: { /* the video reached its end */ },
+    onReady: { seconds in /* the video is ready; it lasts this long */ }
 ) {
     // optional placeholder
 }
@@ -100,6 +101,7 @@ AutoplayVideo(
 | `isMuted` | `true` | `false` plays the sound |
 | `contentMode` | `.fill` | `.fill` covers the frame and crops the edges; `.fit` shows the whole video with bars |
 | `onFinish` | nothing | called when the video ends; never called when `loops` is `true` |
+| `onReady` | nothing | called once the video is on disk and ready to play, with its duration in seconds |
 | `placeholder` | nothing | shown while the video downloads and until its first frame, and while autoplay is off |
 
 What it does on its own, so you don't have to:
@@ -133,6 +135,14 @@ AutoplayVideo(url: videoURL, loops: true)
 AutoplayVideo(url: videoURL, isMuted: false, contentMode: .fit)
 ```
 
+With `.fit` the video may not cover the whole view. The placeholder stays visible around it, so a poster shows in the bars; use `Color.black` for classic black bars.
+
+On iPhone, sound follows the Ring/Silent switch: in silent mode the video plays without sound. To play sound even then — for a video people start on purpose — set the audio session once before playing:
+
+```swift
+try AVAudioSession.sharedInstance().setCategory(.playback)
+```
+
 **A poster while the video loads**
 
 ```swift
@@ -147,19 +157,18 @@ AutoplayVideo(url: videoURL, loops: true) {
 }
 ```
 
-**A carousel** that plays only the visible slide and moves on when its video ends:
+**A carousel** that plays only the visible slide, keeps it as long as its video lasts and moves on when the video ends:
 
 ```swift
-AutoplayVideo(url: videoURL, isPlaying: isCurrentSlide, onFinish: showNextSlide)
+AutoplayVideo(
+    url: videoURL,
+    isPlaying: isCurrentSlide,
+    onFinish: showNextSlide,
+    onReady: { seconds in slideDuration = seconds }
+)
 ```
 
-To decide how long a slide stays, read the video's duration. When autoplay is off, the video doesn't play, so use your usual slide time:
-
-```swift
-let seconds = AutoplayVideo.isAutoplayEnabled
-    ? try await AVURLAsset(url: VideoCache.file(for: videoURL)).load(.duration).seconds
-    : slideInterval
-```
+When autoplay is off, the video doesn't play and `onReady` isn't called, so keep your usual slide time for that case — `AutoplayVideo.isAutoplayEnabled` tells you which one applies.
 
 ## Caching and prefetching
 
@@ -271,9 +280,10 @@ func prepare(_ source: URL) async {
 ProgressView(value: progress)
 ```
 
-`compress(_:maxFileSize:includesAudio:onProgress:)`:
+`compress(_:maxFileSize:maxResolution:includesAudio:onProgress:)`:
 
-- If the video already fits `maxFileSize`, it's copied as it is, without re-encoding: fast, and the quality stays. Otherwise it's re-encoded to HEVC at up to 1920×1080.
+- If the video already fits `maxFileSize` and `maxResolution`, it's copied as it is, without re-encoding: fast, and the quality stays. Otherwise it's re-encoded.
+- `maxResolution` is `.hd1080` by default (HEVC up to 1920×1080). Use `.uhd4K` to keep 4K (HEVC), or `.hd720` for small previews (H.264 up to 1280×720 — AVFoundation has no HEVC preset for 720p).
 - Keeps the sound. For videos that always play muted, pass `includesAudio: false` — the file gets smaller.
 - Keeps the video's orientation, so portrait clips stay portrait.
 - Reports progress from 0 to 1 on the main actor, ending with 1.

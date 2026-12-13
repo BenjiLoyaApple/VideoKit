@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0
+
+- `AutoplayVideo(onReady:)` tells you when the video is ready to play and how long it lasts — no separate download to read the duration.
+- `VideoFile.compress(maxResolution:)` picks the size: `.hd720`, `.hd1080` (default) or `.uhd4K`. A video above that size is always re-encoded.
+- After turning **Auto-Play Video Previews** back on, the video starts without reopening the screen.
+- README: how the placeholder shows around a `.fit` video, and how to play sound in silent mode.
+
 ## 0.4.0
 
 - `AutoplayVideo(url:)` takes a web URL and downloads it through `VideoCache` itself — one line, no `.task` or state.

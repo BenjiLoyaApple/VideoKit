@@ -6,11 +6,13 @@ public nonisolated enum VideoFile {
     public static func compress(
         _ source: URL,
         maxFileSize: Int,
+        maxResolution: VideoResolution = .hd1080,
         includesAudio: Bool = true,
         onProgress: @escaping @MainActor @Sendable (Double) -> Void = { _ in }
     ) async throws -> URL {
         let composition = try await makeComposition(of: source, includesAudio: includesAudio)
-        if await AVAssetExportSession.compatibility(ofExportPreset: AVAssetExportPresetPassthrough, with: composition, outputFileType: .mp4) {
+        if try await fits(composition, within: maxResolution),
+           await AVAssetExportSession.compatibility(ofExportPreset: AVAssetExportPresetPassthrough, with: composition, outputFileType: .mp4) {
             let copy = try await export(composition, preset: AVAssetExportPresetPassthrough)
             if fileSize(of: copy) <= maxFileSize {
                 await onProgress(1)
@@ -18,12 +20,18 @@ public nonisolated enum VideoFile {
             }
             try? FileManager.default.removeItem(at: copy)
         }
-        let compressed = try await export(composition, preset: AVAssetExportPresetHEVC1920x1080, onProgress: onProgress)
+        let compressed = try await export(composition, preset: maxResolution.preset, onProgress: onProgress)
         guard fileSize(of: compressed) <= maxFileSize else {
             try? FileManager.default.removeItem(at: compressed)
             throw VideoError.tooLarge(maxFileSize: maxFileSize)
         }
         return compressed
+    }
+
+    private static func fits(_ composition: AVComposition, within resolution: VideoResolution) async throws -> Bool {
+        guard let track = try await composition.loadTracks(withMediaType: .video).first else { return false }
+        let size = try await track.load(.naturalSize).applying(try await track.load(.preferredTransform))
+        return max(abs(size.width), abs(size.height)) <= resolution.longSide
     }
 
     private static func fileSize(of url: URL) -> Int {
@@ -98,6 +106,28 @@ public nonisolated enum VideoFile {
         try await session.export(to: output, as: .mp4)
         await onProgress(1)
         return output
+    }
+}
+
+public nonisolated enum VideoResolution: Sendable {
+    case hd720
+    case hd1080
+    case uhd4K
+
+    var preset: String {
+        switch self {
+        case .hd720: AVAssetExportPreset1280x720
+        case .hd1080: AVAssetExportPresetHEVC1920x1080
+        case .uhd4K: AVAssetExportPresetHEVC3840x2160
+        }
+    }
+
+    var longSide: CGFloat {
+        switch self {
+        case .hd720: 1280
+        case .hd1080: 1920
+        case .uhd4K: 3840
+        }
     }
 }
 
