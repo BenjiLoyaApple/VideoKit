@@ -8,6 +8,8 @@
 - The encoder gets a hard data rate cap, so videos with a lot of detail no longer overshoot the limit.
 - `VideoError.tooLong` with its own message when a video is too long for the limit.
 - Compression progress only moves forward, even when a second attempt is needed.
+- If the encoder fails, compression throws instead of waiting forever.
+- Samples are copied with the async `AVAssetReader` and `AVAssetWriter` API instead of a polling loop.
 - Tests for videos with sound, portrait, HDR and 60 fps; README: playing videos in a feed.
 
 ## 0.6.0
