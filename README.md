@@ -1,8 +1,12 @@
 # VideoKit
 
+[![Tests](https://github.com/BenjiLoyaApple/VideoKit/actions/workflows/tests.yml/badge.svg)](https://github.com/BenjiLoyaApple/VideoKit/actions/workflows/tests.yml)
+
 Videos in SwiftUI made simple, on iOS and macOS. Play a video from any URL in one line — VideoKit downloads it once, keeps it on disk and plays it inline. When people add their own videos, it compresses them for upload and takes a cover picture.
 
 Use it for any short clips in your app: product and promo videos, feeds and stories, onboarding, animated backgrounds, banners, video attachments. iOS 26 and macOS 26, no dependencies, works with any backend.
+
+<img src="Assets/videos.gif" width="700" alt="Three videos playing inline: a looping product video, a cached travel story and a background">
 
 ## Quick start
 
@@ -302,6 +306,10 @@ Error messages are looked up in your app's `Localizable.xcstrings`. Add these ke
 
 - `Failed to load the selected video.`
 - `The video is larger than %@.`
+
+## Changes
+
+See [CHANGELOG.md](CHANGELOG.md) and [Releases](https://github.com/BenjiLoyaApple/VideoKit/releases).
 
 ## License
 
