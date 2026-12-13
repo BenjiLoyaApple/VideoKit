@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.2
+
+- Documentation for the whole public API: Quick Help in Xcode and DocC.
+- README: HDR conversion and the 30 fps limit apply when a video is re-encoded; a video copied as it is keeps them.
+
 ## 0.6.1
 
 - Re-encoded portrait videos are stored upright, so players that ignore the rotation flag show them correctly too.

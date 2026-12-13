@@ -1,6 +1,20 @@
 import AVFoundation
 import SwiftUI
 
+/// A video that plays by itself, silently, like a background or a slide in a carousel.
+///
+/// It downloads the video once through ``VideoCache`` and shows the placeholder until it's ready.
+/// It doesn't play while the app is in the background, and on iOS it respects
+/// the Auto-Play Video Previews accessibility setting: when that's off, only the placeholder shows.
+/// It doesn't respond to touches, so it can sit under buttons and gestures.
+///
+/// ```swift
+/// AutoplayVideo(url: promo.videoURL, loops: true) {
+///     Image("promo-poster")
+///         .resizable()
+///         .scaledToFill()
+/// }
+/// ```
 public struct AutoplayVideo<Placeholder: View>: View {
     private let url: URL
     private let isPlaying: Bool
@@ -23,6 +37,17 @@ public struct AutoplayVideo<Placeholder: View>: View {
         contentMode: SwiftUI.ContentMode = .fill,
         onFinish: @escaping () -> Void = {},
         onReady: @escaping (TimeInterval) -> Void = { _ in },
+        /// Creates a video with a placeholder, such as a poster image.
+        ///
+        /// - Parameters:
+        ///   - url: A web or file URL of the video.
+        ///   - isPlaying: Whether it plays now. Pass `false` to pause, for example for a slide that isn't visible.
+        ///   - loops: Whether it starts again at the end.
+        ///   - isMuted: Whether the sound is off.
+        ///   - contentMode: `.fill` crops the video to fill the view, `.fit` shows all of it.
+        ///   - onFinish: Called when the video ends, if it doesn't loop.
+        ///   - onReady: Called with the video's length in seconds once it's ready to play.
+        ///   - placeholder: The view to show until the video is ready, and when autoplay is off.
         @ViewBuilder placeholder: () -> Placeholder
     ) {
         self.url = url
@@ -85,6 +110,16 @@ public struct AutoplayVideo<Placeholder: View>: View {
 }
 
 extension AutoplayVideo where Placeholder == EmptyView {
+    /// Creates a video without a placeholder.
+    ///
+    /// - Parameters:
+    ///   - url: A web or file URL of the video.
+    ///   - isPlaying: Whether it plays now. Pass `false` to pause, for example for a slide that isn't visible.
+    ///   - loops: Whether it starts again at the end.
+    ///   - isMuted: Whether the sound is off.
+    ///   - contentMode: `.fill` crops the video to fill the view, `.fit` shows all of it.
+    ///   - onFinish: Called when the video ends, if it doesn't loop.
+    ///   - onReady: Called with the video's length in seconds once it's ready to play.
     public init(
         url: URL,
         isPlaying: Bool = true,
@@ -99,6 +134,10 @@ extension AutoplayVideo where Placeholder == EmptyView {
         }
     }
 
+    /// Whether videos may play by themselves.
+    ///
+    /// On iOS it follows the Auto-Play Video Previews accessibility setting; on macOS it's always `true`.
+    /// When it's `false`, `onReady` isn't called, so keep your usual slide time for that case.
     public static var isAutoplayEnabled: Bool {
         #if os(iOS)
         UIAccessibility.isVideoAutoplayEnabled

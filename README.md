@@ -69,7 +69,7 @@ https://github.com/BenjiLoyaApple/VideoKit
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/BenjiLoyaApple/VideoKit", from: "0.6.1")
+    .package(url: "https://github.com/BenjiLoyaApple/VideoKit", from: "0.6.2")
 ]
 ```
 
@@ -321,8 +321,8 @@ ProgressView(value: progress)
 - `maxResolution` is `.hd1080` by default. Use `.uhd4K` to keep 4K, or `.hd720` for small previews.
 - Keeps the sound. For videos that always play muted, pass `includesAudio: false` — the file gets smaller.
 - Keeps the video's orientation, so portrait clips stay portrait.
-- Converts HDR video (what iPhone records by default) to standard colors, so it looks right on every screen and in every player.
-- Limits the frame rate to 30 fps: 60 fps and slow-motion clips don't spend the limit on frames nobody needs.
+- When it re-encodes, HDR video (what iPhone records by default) becomes standard colors, so it looks the same on every screen and in every player. A video copied as it is keeps its HDR, which Apple devices play correctly.
+- When it re-encodes, the frame rate is limited to 30 fps: 60 fps and slow-motion clips don't spend the limit on frames nobody needs.
 - Reports progress from 0 to 1 on the main actor, ending with 1. It only moves forward.
 - Throws `VideoError.tooLong` when the video is too long for the limit to give it a watchable bitrate (about 150 kbit/s): "The video is too long to fit in 15 MB." In the rare case that even a second, smaller attempt doesn't fit, it throws `VideoError.tooLarge`.
 

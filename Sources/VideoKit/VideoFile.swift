@@ -2,7 +2,29 @@ import AVFoundation
 import VideoToolbox
 import UniformTypeIdentifiers
 
+/// Prepares a picked video for upload: compression, a poster frame, and file helpers.
 public nonisolated enum VideoFile {
+    /// Makes the video fit a file size, at the best quality that fits.
+    ///
+    /// A video that already fits `maxFileSize` and `maxResolution` is copied as it is.
+    /// Any other video is re-encoded to HEVC with a bitrate worked out from the limit and its length,
+    /// so a long clip fits as well as a short one. When it re-encodes, it keeps the orientation,
+    /// makes HDR video standard colors, and limits the frame rate to 30 fps.
+    ///
+    /// ```swift
+    /// let file = try await VideoFile.compress(picked, maxFileSize: 15_000_000) { progress = $0 }
+    /// ```
+    ///
+    /// - Parameters:
+    ///   - source: The video file.
+    ///   - maxFileSize: The largest file size, in bytes.
+    ///   - maxResolution: The largest size of the picture.
+    ///   - includesAudio: Whether to keep the sound. Leave it out of videos that always play muted.
+    ///   - onProgress: Called on the main actor with progress from 0 to 1. It only moves forward.
+    /// - Returns: A new MP4 file in the temporary folder. Delete it when you're done.
+    /// - Throws: ``VideoError/tooLong(maxFileSize:)`` when the video is too long to fit
+    ///   at a watchable quality, ``VideoError/tooLarge(maxFileSize:)`` when even a second attempt
+    ///   doesn't fit, or ``VideoError/loadFailed`` when the file has no video.
     @concurrent
     public static func compress(
         _ source: URL,
@@ -217,6 +239,11 @@ public nonisolated enum VideoFile {
         (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? .max
     }
 
+    /// Returns a frame of the video, upright, to show as its poster.
+    ///
+    /// - Parameters:
+    ///   - video: The video file.
+    ///   - time: When to take the frame. The default is the first frame.
     @concurrent
     public static func poster(of video: URL, at time: CMTime = .zero) async throws -> CGImage {
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: video))
@@ -226,6 +253,9 @@ public nonisolated enum VideoFile {
         return try await generator.image(at: time).image
     }
 
+    /// Copies a file to the temporary folder, such as one chosen with `fileImporter`.
+    ///
+    /// It opens security-scoped files for the copy. Delete the copy when you're done.
     public static func temporaryCopy(of url: URL) throws -> URL {
         let didAccess = url.startAccessingSecurityScopedResource()
         defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
@@ -234,6 +264,7 @@ public nonisolated enum VideoFile {
         return copy
     }
 
+    /// Whether the file extension is a video type.
     public static func isVideo(_ url: URL) -> Bool {
         UTType(filenameExtension: url.pathExtension)?.conforms(to: .movie) == true
     }
@@ -270,9 +301,13 @@ public nonisolated enum VideoFile {
     }
 }
 
+/// The largest size of the picture after compression.
 public nonisolated enum VideoResolution: Sendable {
+    /// 720p: up to 1280 pixels on the long side.
     case hd720
+    /// 1080p: up to 1920 pixels on the long side.
     case hd1080
+    /// 4K: up to 3840 pixels on the long side.
     case uhd4K
 
     var maxBitrate: Double {
@@ -292,10 +327,15 @@ public nonisolated enum VideoResolution: Sendable {
     }
 }
 
+/// An error from VideoKit, with a message to show people.
 public nonisolated enum VideoError: LocalizedError, Equatable {
+    /// The video couldn't be loaded, or the file has no video.
     case loadFailed
+    /// The video couldn't be made smaller than the limit.
     case tooLarge(maxFileSize: Int)
+    /// The video is too long to fit the limit at a watchable quality.
     case tooLong(maxFileSize: Int)
+    /// The server answered with an error status code.
     case downloadFailed(statusCode: Int)
 
     public var errorDescription: String? {

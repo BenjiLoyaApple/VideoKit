@@ -1,13 +1,35 @@
 import CryptoKit
 import Foundation
 
+/// Downloads videos once and keeps them on disk between launches.
+///
+/// The same video asked for by several views at once is downloaded once.
+/// When the cache grows over ``sizeLimit``, the videos played least recently are deleted.
 @MainActor
 public enum VideoCache {
+    /// The most disk space cached videos may take, in bytes. The default is 150 MB.
     public static var sizeLimit = 150_000_000
+    /// The session videos are downloaded with. Set it to use your own configuration.
     public static var session = URLSession.shared
+    /// Makes the key a video is cached under. The default is the whole URL.
+    ///
+    /// Set it when links to the same video change, such as signed URLs with a token
+    /// that expires, so they share one file:
+    ///
+    /// ```swift
+    /// VideoCache.cacheKey = { url in
+    ///     url.absoluteString.components(separatedBy: "?")[0]
+    /// }
+    /// ```
     public static var cacheKey: @MainActor (URL) -> String = { $0.absoluteString }
     private static var inFlight: [String: Task<URL, any Error>] = [:]
 
+    /// Returns a local file with the video, downloading it if it isn't cached yet.
+    ///
+    /// - Parameter url: A web URL. A file URL is returned as it is.
+    /// - Returns: The cached file.
+    /// - Throws: ``VideoError/downloadFailed(statusCode:)`` when the server answers with an error,
+    ///   or the `URLError` from the download.
     public static func file(for url: URL) async throws -> URL {
         if let cached = cachedFile(for: url) {
             try? FileManager.default.setAttributes([.modificationDate: Date.now], ofItemAtPath: cached.path)
@@ -30,6 +52,9 @@ public enum VideoCache {
         return try await task.value
     }
 
+    /// Downloads videos ahead of time, one after another, so they play at once later.
+    ///
+    /// Failed downloads are skipped.
     public static func prefetch(_ urls: [URL]) {
         let remote = urls.filter { !$0.isFileURL }
         guard !remote.isEmpty else { return }
@@ -40,6 +65,7 @@ public enum VideoCache {
         }
     }
 
+    /// Deletes every cached video.
     public static func removeAll() {
         try? FileManager.default.removeItem(at: directory)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
