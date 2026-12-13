@@ -53,7 +53,7 @@ VideoKit solves each of these:
 | `VideoCache` | get a local file for a video URL, downloading it once; prefetch videos ahead of time |
 | `VideoFile` | compress a video for upload, take a poster frame, handle files from the file importer |
 | `PhotosPickerItem.isVideo`, `loadVideo()` | tell a picked video from a photo and get it as a file |
-| `VideoError` | what went wrong: the video couldn't be loaded or downloaded, or it's too large |
+| `VideoError` | what went wrong: the video couldn't be loaded or downloaded, or it's too long or too large for the limit |
 
 You can use any part on its own: only the player, only the cache, or only compression.
 
@@ -69,7 +69,7 @@ https://github.com/BenjiLoyaApple/VideoKit
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/BenjiLoyaApple/VideoKit", from: "0.6.0")
+    .package(url: "https://github.com/BenjiLoyaApple/VideoKit", from: "0.6.1")
 ]
 ```
 
@@ -169,6 +169,21 @@ AutoplayVideo(
 ```
 
 When autoplay is off, the video doesn't play and `onReady` isn't called, so keep your usual slide time for that case — `AutoplayVideo.isAutoplayEnabled` tells you which one applies.
+
+**A feed** of video cells. Every `AutoplayVideo` has its own player, and the device decodes only a few videos at once. Play only the cell people are looking at:
+
+```swift
+ScrollView {
+    LazyVStack {
+        ForEach(posts) { post in
+            AutoplayVideo(url: post.videoURL, isPlaying: post.id == visibleID, loops: true)
+                .frame(height: 400)
+        }
+    }
+    .scrollTargetLayout()
+}
+.scrollPosition(id: $visibleID)
+```
 
 ## Caching and prefetching
 
@@ -306,8 +321,10 @@ ProgressView(value: progress)
 - `maxResolution` is `.hd1080` by default. Use `.uhd4K` to keep 4K, or `.hd720` for small previews.
 - Keeps the sound. For videos that always play muted, pass `includesAudio: false` — the file gets smaller.
 - Keeps the video's orientation, so portrait clips stay portrait.
-- Reports progress from 0 to 1 on the main actor, ending with 1.
-- Throws `VideoError.tooLarge` only when the video is too long for the limit to give it a watchable bitrate (about 150 kbit/s). Its message states the limit in readable form: "The video is larger than 15 MB."
+- Converts HDR video (what iPhone records by default) to standard colors, so it looks right on every screen and in every player.
+- Limits the frame rate to 30 fps: 60 fps and slow-motion clips don't spend the limit on frames nobody needs.
+- Reports progress from 0 to 1 on the main actor, ending with 1. It only moves forward.
+- Throws `VideoError.tooLong` when the video is too long for the limit to give it a watchable bitrate (about 150 kbit/s): "The video is too long to fit in 15 MB." In the rare case that even a second, smaller attempt doesn't fit, it throws `VideoError.tooLarge`.
 
 `poster(of:at:)` takes the first frame by default. If the video starts with a fade from black, take a later one:
 

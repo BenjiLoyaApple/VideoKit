@@ -48,6 +48,22 @@
           }
         }
       }
+    },
+    "The video is too long to fit in %@." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "الفيديو أطول من أن يتسع في %@."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Видео слишком длинное, чтобы уместиться в %@."
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

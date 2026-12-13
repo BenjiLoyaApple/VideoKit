@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.1
+
+- Re-encoded portrait videos are stored upright, so players that ignore the rotation flag show them correctly too.
+- HDR videos, which iPhone records by default, are converted to standard colors when re-encoded.
+- Re-encoded videos are limited to 30 fps.
+- The encoder gets a hard data rate cap, so videos with a lot of detail no longer overshoot the limit.
+- `VideoError.tooLong` with its own message when a video is too long for the limit.
+- Compression progress only moves forward, even when a second attempt is needed.
+- Tests for videos with sound, portrait, HDR and 60 fps; README: playing videos in a feed.
+
 ## 0.6.0
 
 - `VideoFile.compress` fits a video of any length into `maxFileSize`: the bitrate is worked out from the limit and the duration, and the picture gets smaller when the bitrate is low. Before, a long video simply failed with `tooLarge`.

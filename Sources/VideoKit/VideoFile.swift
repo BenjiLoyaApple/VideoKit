@@ -1,4 +1,5 @@
 import AVFoundation
+import VideoToolbox
 import UniformTypeIdentifiers
 
 public nonisolated enum VideoFile {
@@ -21,17 +22,21 @@ public nonisolated enum VideoFile {
             }
             try? FileManager.default.removeItem(at: copy)
         }
-        let seconds = max(try await composition.load(.duration).seconds, 0.1)
-        let audioBitrate = try await composition.loadTracks(withMediaType: .audio).isEmpty ? 0 : 96_000.0
+        let asset = AVURLAsset(url: source)
+        let seconds = max(try await asset.load(.duration).seconds, 0.1)
+        let hasAudio = try await !asset.loadTracks(withMediaType: .audio).isEmpty
+        let audioBitrate = includesAudio && hasAudio ? 96_000.0 : 0
         var videoBitrate = min(Double(maxFileSize) * 8 * 0.9 / seconds - audioBitrate, maxResolution.maxBitrate)
-        for _ in 0..<2 {
-            guard videoBitrate >= 150_000 else { break }
+        guard videoBitrate >= minimumVideoBitrate else { throw VideoError.tooLong(maxFileSize: maxFileSize) }
+        for progressRange in [0.0...0.95, 0.95...0.99] {
+            guard videoBitrate >= minimumVideoBitrate else { break }
             let output = try await encode(
-                composition,
+                asset,
                 videoBitrate: videoBitrate,
                 audioBitrate: audioBitrate,
                 maxResolution: maxResolution,
                 seconds: seconds,
+                progressRange: progressRange,
                 onProgress: onProgress
             )
             let size = fileSize(of: output)
@@ -45,6 +50,9 @@ public nonisolated enum VideoFile {
         throw VideoError.tooLarge(maxFileSize: maxFileSize)
     }
 
+    private static let minimumVideoBitrate = 150_000.0
+    private static let maxFrameRate = 30.0
+
     private static func fits(_ composition: AVComposition, within resolution: VideoResolution) async throws -> Bool {
         guard let track = try await composition.loadTracks(withMediaType: .video).first else { return false }
         let size = try await track.load(.naturalSize).applying(try await track.load(.preferredTransform))
@@ -57,23 +65,31 @@ public nonisolated enum VideoFile {
         audioBitrate: Double,
         maxResolution: VideoResolution,
         seconds: Double,
+        progressRange: ClosedRange<Double>,
         onProgress: @MainActor @Sendable (Double) -> Void
     ) async throws -> URL {
         guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else { throw VideoError.loadFailed }
-        let naturalSize = try await videoTrack.load(.naturalSize)
-        let frameRate = Double(try await videoTrack.load(.nominalFrameRate))
+        let sourceFrameRate = Double(try await videoTrack.load(.nominalFrameRate))
+        let frameRate = min(sourceFrameRate > 0 ? sourceFrameRate : maxFrameRate, maxFrameRate)
+        var configuration = try await AVVideoComposition.Configuration(for: asset)
+        configuration.frameDuration = CMTime(seconds: 1 / frameRate, preferredTimescale: 600)
+        configuration.sourceTrackIDForFrameTiming = kCMPersistentTrackID_Invalid
+        configuration.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
+        configuration.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
+        configuration.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
         let size = outputSize(
-            of: naturalSize,
+            of: configuration.renderSize,
             bitrate: videoBitrate,
-            frameRate: frameRate > 0 ? frameRate : 30,
+            frameRate: frameRate,
             maxLongSide: maxResolution.longSide
         )
         let audioTracks = audioBitrate > 0 ? try await asset.loadTracks(withMediaType: .audio) : []
 
         let reader = try AVAssetReader(asset: asset)
-        let videoOutput = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: [
+        let videoOutput = AVAssetReaderVideoCompositionOutput(videoTracks: [videoTrack], videoSettings: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         ])
+        videoOutput.videoComposition = AVVideoComposition(configuration: configuration)
         videoOutput.alwaysCopiesSampleData = false
         reader.add(videoOutput)
         let audioOutput = audioTracks.isEmpty ? nil : AVAssetReaderAudioMixOutput(audioTracks: audioTracks, audioSettings: [
@@ -93,9 +109,17 @@ public nonisolated enum VideoFile {
             AVVideoWidthKey: Int(size.width),
             AVVideoHeightKey: Int(size.height),
             AVVideoScalingModeKey: AVVideoScalingModeResizeAspect,
-            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: Int(videoBitrate)]
+            AVVideoColorPropertiesKey: [
+                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
+            ],
+            AVVideoCompressionPropertiesKey: [
+                AVVideoAverageBitRateKey: Int(videoBitrate),
+                AVVideoExpectedSourceFrameRateKey: frameRate,
+                kVTCompressionPropertyKey_DataRateLimits as String: [Int(videoBitrate * 1.5 / 8), 1]
+            ]
         ])
-        videoInput.transform = try await videoTrack.load(.preferredTransform)
         videoInput.expectsMediaDataInRealTime = false
         writer.add(videoInput)
         let audioInput = audioOutput == nil ? nil : AVAssetWriterInput(mediaType: .audio, outputSettings: [
@@ -121,7 +145,8 @@ public nonisolated enum VideoFile {
                     if let sample = videoOutput.copyNextSampleBuffer() {
                         guard videoInput.append(sample) else { throw writer.error ?? VideoError.loadFailed }
                         didAppend = true
-                        let progress = min(sample.presentationTimeStamp.seconds / seconds, 0.99)
+                        let fraction = min(max(sample.presentationTimeStamp.seconds / seconds, 0), 1)
+                        let progress = progressRange.lowerBound + fraction * (progressRange.upperBound - progressRange.lowerBound)
                         if progress - reported >= 0.02 {
                             reported = progress
                             await onProgress(progress)
@@ -156,13 +181,13 @@ public nonisolated enum VideoFile {
         }
     }
 
-    private static func outputSize(of naturalSize: CGSize, bitrate: Double, frameRate: Double, maxLongSide: CGFloat) -> CGSize {
-        let longest = max(naturalSize.width, naturalSize.height, 1)
+    private static func outputSize(of renderSize: CGSize, bitrate: Double, frameRate: Double, maxLongSide: CGFloat) -> CGSize {
+        let longest = max(renderSize.width, renderSize.height, 1)
         let sides = [maxLongSide, 1280, 960, 640].filter { $0 <= maxLongSide }
-        var size = naturalSize
+        var size = renderSize
         for side in sides {
             let scale = min(1, side / longest)
-            size = CGSize(width: even(naturalSize.width * scale), height: even(naturalSize.height * scale))
+            size = CGSize(width: even(renderSize.width * scale), height: even(renderSize.height * scale))
             if bitrate / (size.width * size.height * frameRate) >= 0.04 { break }
         }
         return size
@@ -254,6 +279,7 @@ public nonisolated enum VideoResolution: Sendable {
 public nonisolated enum VideoError: LocalizedError, Equatable {
     case loadFailed
     case tooLarge(maxFileSize: Int)
+    case tooLong(maxFileSize: Int)
     case downloadFailed(statusCode: Int)
 
     public var errorDescription: String? {
@@ -262,6 +288,8 @@ public nonisolated enum VideoError: LocalizedError, Equatable {
             String(localized: "Failed to load the selected video.", bundle: .module)
         case .tooLarge(let maxFileSize):
             String(localized: "The video is larger than \(maxFileSize.formatted(.byteCount(style: .file))).", bundle: .module)
+        case .tooLong(let maxFileSize):
+            String(localized: "The video is too long to fit in \(maxFileSize.formatted(.byteCount(style: .file))).", bundle: .module)
         case .downloadFailed:
             String(localized: "The video couldn't be downloaded.", bundle: .module)
         }

@@ -6,7 +6,8 @@ struct LocalizationTests {
     @Test(arguments: [
         ("ru", "Failed to load the selected video.", "Не удалось загрузить выбранное видео."),
         ("ru", "The video couldn't be downloaded.", "Не удалось скачать видео."),
-        ("ar", "The video is larger than %@.", "حجم الفيديو أكبر من %@.")
+        ("ar", "The video is larger than %@.", "حجم الفيديو أكبر من %@."),
+        ("ru", "The video is too long to fit in %@.", "Видео слишком длинное, чтобы уместиться в %@.")
     ])
     func packageShipsItsOwnTranslations(language: String, key: String, expected: String) throws {
         // Given
