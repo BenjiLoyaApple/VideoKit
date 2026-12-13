@@ -29,7 +29,7 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
     override func startLoading() {
         guard let url = request.url else { return }
         Self.requestCounts.withLock { $0[url, default: 0] += 1 }
-        let stub = Self.responses.withLock { $0[url] } ?? (404, Data())
+        let stub: (status: Int, body: Data) = Self.responses.withLock { $0[url] } ?? (status: 404, body: Data())
         let response = HTTPURLResponse(url: url, statusCode: stub.status, httpVersion: nil, headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: stub.body)
