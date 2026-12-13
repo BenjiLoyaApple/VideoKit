@@ -294,7 +294,7 @@ record["poster"] = CKAsset(fileURL: posterFile)
 try await database.save(record)
 ```
 
-With CloudKit, keep the asset files between launches with [`CloudKitAssetCache` from ImageKit](https://github.com/BenjiLoyaApple/ImageKit#1-keep-asset-files-between-launches) (`fileExtension: "mp4"`): an asset's own `fileURL` is temporary and changes on every fetch. Then pass that file to `AutoplayVideo` — `VideoCache` returns file URLs as they are.
+With CloudKit, keep the asset files between launches with [`CloudKitAssetCache` from CloudKitImages](https://github.com/BenjiLoyaApple/CloudKitImages#1-keep-asset-files-between-launches) (`fileExtension: "mp4"`): an asset's own `fileURL` is temporary and changes on every fetch. Then pass that file to `AutoplayVideo` — `VideoCache` returns file URLs as they are.
 
 ## Localization
 
