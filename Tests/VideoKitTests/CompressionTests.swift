@@ -3,7 +3,7 @@ import VideoToolbox
 import Testing
 @testable import VideoKit
 
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.serialized, .timeLimit(.minutes(1)))
 struct CompressionTests {
     @Test
     func compressedVideoFitsTheLimitAndHasNoSound() async throws {
